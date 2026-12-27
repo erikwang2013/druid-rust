@@ -1,8 +1,9 @@
 use crate::checker::{WallCheckResult, WallChecker};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 pub struct WallProvider {
-    checker: WallChecker,
+    checker: Arc<WallChecker>,
     cache: HashMap<String, WallCheckResult>,
     order: VecDeque<String>,
     pub hit_count: u64,
@@ -12,6 +13,11 @@ pub struct WallProvider {
 
 impl WallProvider {
     pub fn new(checker: WallChecker, max_cache_size: usize) -> Self {
+        Self::with_checker(Arc::new(checker), max_cache_size)
+    }
+
+    /// 与 WallFilter 共享同一个 checker（锁外执行 check_sql）
+    pub fn with_checker(checker: Arc<WallChecker>, max_cache_size: usize) -> Self {
         WallProvider {
             checker,
             cache: HashMap::new(),
@@ -23,49 +29,33 @@ impl WallProvider {
     }
 
     pub fn check(&mut self, sql: &str) -> WallCheckResult {
-        self.check_count += 1;
-        if let Some(r) = self.cache.get(sql) {
-            self.hit_count += 1;
-            return r.clone();
+        if let Some(r) = self.begin_check(sql) {
+            return r;
         }
-        let result = self.check_uncached(sql);
-        self.cache_insert(sql, result.clone());
+        let result = self.checker.check_sql(sql);
+        self.store_result(sql, result.clone());
         result
     }
 
-    /// 未命中缓存时的完整检查：纯文本预检 → 解析 → AST 检查。
-    /// fail-closed：任何一步不能通过都拒绝，不再"只告警然后放行"。
-    fn check_uncached(&self, sql: &str) -> WallCheckResult {
-        // 长度上限与纯文本黑名单前置：解析之前就能拒绝
-        let quick = self.checker.quick_check(sql);
-        if !quick.allowed {
-            return quick;
+    /// 两阶段检查第一步（锁内）：计数 + 查缓存；命中返回 Some
+    pub(crate) fn begin_check(&mut self, sql: &str) -> Option<WallCheckResult> {
+        self.check_count += 1;
+        let hit = self.cache.get(sql).cloned();
+        if hit.is_some() {
+            self.hit_count += 1;
         }
-        match druid_sql::parse_sql(sql) {
-            Ok(stmts) => {
-                let r = self.checker.check_statement_count(stmts.len());
-                if !r.allowed {
-                    return r;
-                }
-                for s in &stmts {
-                    let x = self.checker.check(sql, s);
-                    if !x.allowed {
-                        return x;
-                    }
-                }
-                WallCheckResult::pass()
-            }
-            Err(e) => {
-                let preview: String = sql.chars().take(200).collect();
-                tracing::warn!("Wall parse failed for '{}': {}", preview, e);
-                self.checker.check_unparsable(sql, &e)
-            }
-        }
+        hit
+    }
+
+    /// 两阶段检查第二步（锁内）：写入未命中时算出的结果
+    pub(crate) fn store_result(&mut self, sql: &str, result: WallCheckResult) {
+        self.cache_insert(sql, result);
     }
 
     fn cache_insert(&mut self, sql: &str, result: WallCheckResult) {
-        if self.max_cache_size == 0 {
-            return; // 0 = 禁用缓存（与 PSCache 的语义一致）
+        // 0 = 禁用缓存（与 PSCache 的语义一致）；并发双解析时只保留首次结果
+        if self.max_cache_size == 0 || self.cache.contains_key(sql) {
+            return;
         }
         if self.cache.len() >= self.max_cache_size {
             let evict_count = (self.max_cache_size / 2).max(1);

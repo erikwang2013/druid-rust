@@ -2,12 +2,15 @@
 
 mod common;
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use common::{cfg, wait_until, MockDriver};
 use druid_core::DruidError;
-use druid_pool::driver::Connection;
+use druid_filter::Filter;
+use druid_pool::driver::{Connection, Driver};
 use druid_pool::DruidDataSource;
 
 #[tokio::test]
@@ -110,6 +113,7 @@ async fn test_test_on_borrow_failure_closes_connection() {
     driver.validate_ok.store(false, Ordering::SeqCst);
     let closed = driver.closed.clone();
     let mut c = cfg("mock://a");
+    c.initial_size = 1; // 复用空闲连接才会触发借用校验（新建连接跳过校验）
     c.test_on_borrow = true; // 本测试需要借用校验
     let ds = DruidDataSource::new(driver, c);
     ds.init().await.unwrap();
@@ -118,7 +122,7 @@ async fn test_test_on_borrow_failure_closes_connection() {
     assert_eq!(ds.active_count(), 0);
     assert_eq!(ds.metrics().waiting(), 0);
     assert_eq!(ds.metrics().destroy_count(), 1);
-    // 新建连接校验失败也必须被 close
+    // 校验失败的连接必须被 close
     wait_until("校验失败的连接被关闭", || {
         closed.load(Ordering::SeqCst) == 1
     })
@@ -191,6 +195,7 @@ async fn test_eviction_loop_evicts_idle_connections() {
     let mut c = cfg("mock://a");
     c.initial_size = 2;
     c.time_between_eviction_runs_ms = 20;
+    c.min_evictable_idle_time_ms = 1;
     c.max_evictable_idle_time_ms = 1;
     c.min_idle = 0;
     let ds = DruidDataSource::new(driver, c);
@@ -386,6 +391,7 @@ async fn test_validation_query_timeout_effective() {
     let mut driver = MockDriver::new();
     driver.validate_latency = Duration::from_secs(5);
     let mut c = cfg("mock://a");
+    c.initial_size = 1; // 复用空闲连接才会触发借用校验
     c.test_on_borrow = true;
     c.validation_query_timeout_secs = 1;
     let ds = DruidDataSource::new(driver, c);
@@ -400,14 +406,298 @@ async fn test_validation_query_timeout_effective() {
     assert_eq!(ds.metrics().waiting(), 0);
 }
 
-#[tokio::test]
-async fn test_pscache_exposed_with_config() {
+/// init 预热期间并发借用必须被拒（not initialized），物理连接数不得超过 max_active
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_init_fill_blocks_concurrent_borrow_and_caps_connections() {
+    let mut driver = MockDriver::new();
+    driver.connect_latency = Duration::from_millis(50);
     let mut c = cfg("mock://a");
-    c.pool_prepared_statements = true;
-    c.max_pool_prepared_statement_per_connection_size = 2;
+    c.initial_size = 4;
+    c.max_active = 4;
+    let ds = Arc::new(DruidDataSource::new(driver, c));
+
+    let ds_init = ds.clone();
+    let init = tokio::spawn(async move { ds_init.init().await });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    // 预热在途：并发借用不得另建连接
+    for _ in 0..4 {
+        let err = ds.get_connection().await.err().unwrap();
+        assert!(err.to_string().contains("not initialized"), "{err}");
+    }
+    init.await.unwrap().unwrap();
+
+    assert_eq!(ds.idle_count(), 4);
+    assert_eq!(ds.metrics().create_count(), 4);
+    assert!(ds.pool_size() <= ds.max_active());
+    let g = ds.get_connection().await.unwrap(); // init 完成后正常借用
+    drop(g);
+    ds.close().await.unwrap();
+}
+
+/// 预热建连失败不得被静默吞掉：init 返回错误、无残留连接、可重试
+#[tokio::test]
+async fn test_init_propagates_connect_failure_and_allows_retry() {
+    let driver = MockDriver::new();
+    let fail = driver.connect_fail.clone();
+    fail.store(true, Ordering::SeqCst);
+    let mut c = cfg("mock://a");
+    c.initial_size = 3;
+    let ds = DruidDataSource::new(driver, c);
+
+    let err = ds.init().await.unwrap_err();
+    assert!(err.to_string().contains("connect refused"), "{err}");
+    assert_eq!(ds.idle_count(), 0);
+    assert_eq!(ds.metrics().create_count(), 0);
+    assert!(
+        ds.get_connection().await.is_err(),
+        "失败的 init 不得放行借用"
+    );
+
+    // 恢复后允许重试 init
+    fail.store(false, Ordering::SeqCst);
+    ds.init().await.unwrap();
+    assert_eq!(ds.idle_count(), 3);
+    assert_eq!(ds.metrics().create_count(), 3);
+}
+
+struct FailAfterDriver {
+    connects: AtomicU64,
+    fail_after: u64,
+    closed: Arc<AtomicU64>,
+}
+
+#[async_trait]
+impl Driver for FailAfterDriver {
+    type Connection = common::MockConn;
+    async fn connect(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<Duration>,
+    ) -> Result<common::MockConn, DruidError> {
+        let n = self.connects.fetch_add(1, Ordering::SeqCst);
+        if n >= self.fail_after {
+            return Err(DruidError::Pool("connect refused".into()));
+        }
+        Ok(common::MockConn {
+            id: n + 1,
+            closed: AtomicBool::new(false),
+            driver_closed: self.closed.clone(),
+            exec_calls: Arc::new(AtomicU64::new(0)),
+            query_calls: Arc::new(AtomicU64::new(0)),
+            fail_execute: Arc::new(AtomicBool::new(false)),
+        })
+    }
+    fn name(&self) -> &'static str {
+        "FailAfterDriver"
+    }
+    async fn validate(&self, _: &common::MockConn) -> Result<(), DruidError> {
+        Ok(())
+    }
+}
+
+/// 预热中途失败：已创建的连接必须关闭并记账（create == destroy），幂等无残留
+#[tokio::test]
+async fn test_init_partial_failure_cleans_up_created_connections() {
+    let closed = Arc::new(AtomicU64::new(0));
+    let driver = FailAfterDriver {
+        connects: AtomicU64::new(0),
+        fail_after: 1,
+        closed: closed.clone(),
+    };
+    let mut c = cfg("mock://a");
+    c.initial_size = 3;
+    let ds = DruidDataSource::new(driver, c);
+
+    let err = ds.init().await.unwrap_err();
+    assert!(err.to_string().contains("connect refused"), "{err}");
+    assert_eq!(ds.idle_count(), 0);
+    assert_eq!(ds.metrics().create_count(), 1);
+    assert_eq!(ds.metrics().destroy_count(), 1);
+    assert_eq!(closed.load(Ordering::SeqCst), 1, "残留连接必须物理关闭");
+    assert!(ds.get_connection().await.is_err());
+}
+
+/// 新连接跳过借用校验；复用的空闲连接才触发 validate
+#[tokio::test]
+async fn test_on_borrow_skips_fresh_and_validates_reused() {
+    let driver = MockDriver::new();
+    let validates = driver.validate_count.clone();
+    let mut c = cfg("mock://a");
+    c.test_on_borrow = true;
+    let ds = DruidDataSource::new(driver, c);
+    ds.init().await.unwrap();
+
+    let g = ds.get_connection().await.unwrap();
+    assert_eq!(validates.load(Ordering::SeqCst), 0, "新连接不借用校验");
+    drop(g);
+
+    let g = ds.get_connection().await.unwrap();
+    assert_eq!(validates.load(Ordering::SeqCst), 1, "复用连接必须校验");
+    drop(g);
+    assert_eq!(ds.metrics().create_count(), 1);
+    assert_eq!(ds.metrics().destroy_count(), 0);
+}
+
+/// connection_properties 经 connect_with_properties 透传给驱动
+#[tokio::test]
+async fn test_connection_properties_passed_to_driver() {
+    let driver = MockDriver::new();
+    let seen = driver.seen_properties.clone();
+    let mut c = cfg("mock://a");
+    c.initial_size = 1;
+    c.connection_properties = vec!["charset=utf8mb4".into(), "useSSL=false".into()];
+    let ds = DruidDataSource::new(driver, c);
+    ds.init().await.unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec!["charset=utf8mb4".to_string(), "useSSL=false".to_string()]
+    );
+    let _g = ds.get_connection().await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 2, "复用连接不得重复建连");
+}
+
+/// 配置 validation_query 后校验走 Connection::query，而非 driver.validate
+#[tokio::test]
+async fn test_validation_query_uses_connection_query() {
+    let driver = MockDriver::new();
+    let validates = driver.validate_count.clone();
+    let queries = driver.query_calls.clone();
+    let mut c = cfg("mock://a");
+    c.initial_size = 1;
+    c.test_on_borrow = true;
+    c.validation_query = Some("SELECT 1".into());
+    let ds = DruidDataSource::new(driver, c);
+    ds.init().await.unwrap();
+    assert_eq!(queries.load(Ordering::SeqCst), 0);
+
+    let _g = ds.get_connection().await.unwrap();
+    assert_eq!(
+        queries.load(Ordering::SeqCst),
+        1,
+        "验证 SQL 应走 Connection::query"
+    );
+    assert_eq!(
+        validates.load(Ordering::SeqCst),
+        0,
+        "配置了验证 SQL 就不应再调 driver.validate"
+    );
+}
+
+struct FailInitFilter;
+impl Filter for FailInitFilter {
+    fn init(&mut self) -> Result<(), DruidError> {
+        Err(DruidError::Config("policy load failed".into()))
+    }
+}
+
+/// with_filters 注入的 Filter 初始化失败必须由 init() 报错（fail-closed）
+#[tokio::test]
+async fn test_with_filters_init_failure_is_reported_at_init() {
+    let ds = DruidDataSource::with_filters(
+        MockDriver::new(),
+        cfg("mock://a"),
+        vec![Box::new(FailInitFilter) as Box<dyn Filter>],
+    );
+    let err = ds.init().await.unwrap_err();
+    assert!(matches!(err, DruidError::Config(_)), "{err:?}");
+    assert!(err.to_string().contains("policy load failed"), "{err}");
+    assert!(
+        ds.get_connection().await.is_err(),
+        "Filter 初始化失败的数据源不得放行借用"
+    );
+}
+
+/// min_idle 由驱逐循环维持：initial_size 小于 min_idle 时后台补建
+#[tokio::test]
+async fn test_min_idle_refilled_by_eviction_loop() {
+    let mut c = cfg("mock://a");
+    c.initial_size = 0;
+    c.min_idle = 2;
+    c.max_active = 4;
+    c.time_between_eviction_runs_ms = 20;
     let ds = DruidDataSource::new(MockDriver::new(), c);
-    let mut cache = ds.pscache().lock().unwrap();
-    assert!(!cache.get("SELECT 1"));
-    cache.put("SELECT 1");
-    assert!(cache.get("SELECT 1"));
+    ds.init().await.unwrap();
+    assert_eq!(ds.idle_count(), 0);
+
+    wait_until("min_idle 补建到 2", || ds.idle_count() == 2).await;
+    assert_eq!(ds.metrics().create_count(), 2);
+    assert!(ds.pool_size() <= ds.max_active());
+    ds.close().await.unwrap();
+}
+
+/// min_idle 驻留连接也受绝对寿命约束：超过 max_lifetime 被驱逐并补建新连接
+#[tokio::test]
+async fn test_min_idle_connections_evicted_by_max_lifetime_and_refilled() {
+    let driver = MockDriver::new();
+    let closed = driver.closed.clone();
+    let mut c = cfg("mock://a");
+    c.initial_size = 2;
+    c.min_idle = 2;
+    c.max_active = 4;
+    c.max_lifetime_ms = 40;
+    c.time_between_eviction_runs_ms = 20;
+    let ds = DruidDataSource::new(driver, c);
+    ds.init().await.unwrap();
+    assert_eq!(ds.idle_count(), 2);
+
+    wait_until("min_idle 驻留连接按 max_lifetime 回收重建", || {
+        ds.metrics().create_count() >= 4
+    })
+    .await;
+    assert!(ds.pool_size() <= ds.max_active());
+    ds.close().await.unwrap();
+    wait_until("关闭后销毁与物理关闭收敛", || {
+        closed.load(Ordering::SeqCst) == ds.metrics().destroy_count()
+    })
+    .await;
+}
+
+/// min_evictable_idle_time_ms 已接线：高于 min_idle 的空闲连接按它驱逐，而非等 max_evictable
+#[tokio::test]
+async fn test_min_evictable_evicts_before_max_evictable() {
+    let mut c = cfg("mock://a");
+    c.initial_size = 1;
+    c.time_between_eviction_runs_ms = 20;
+    c.min_evictable_idle_time_ms = 10;
+    c.max_evictable_idle_time_ms = 600_000;
+    let ds = DruidDataSource::new(MockDriver::new(), c);
+    ds.init().await.unwrap();
+    assert_eq!(ds.idle_count(), 1);
+
+    wait_until("按 min_evictable 驱逐空闲连接", || {
+        ds.idle_count() == 0
+    })
+    .await;
+    assert_eq!(ds.metrics().destroy_count(), 1);
+    ds.close().await.unwrap();
+}
+
+/// KeepAlive 校验销毁空闲连接后，驱逐循环把空闲数补回 min_idle
+#[tokio::test]
+async fn test_min_idle_refilled_after_keepalive_evicts() {
+    let driver = MockDriver::new();
+    driver.validate_ok.store(false, Ordering::SeqCst);
+    let mut c = cfg("mock://a");
+    c.initial_size = 1;
+    c.min_idle = 1;
+    c.max_active = 3;
+    c.keep_alive = true;
+    c.keep_alive_between_time_ms = 15;
+    c.time_between_eviction_runs_ms = 15;
+    let ds = DruidDataSource::new(driver, c);
+    ds.init().await.unwrap();
+    assert_eq!(ds.idle_count(), 1);
+
+    wait_until("校验销毁后 min_idle 补建", || {
+        ds.metrics().create_count() >= 3
+    })
+    .await;
+    assert!(ds.pool_size() <= ds.max_active());
+    ds.close().await.unwrap();
+    wait_until("关闭后销毁与创建收敛", || {
+        ds.metrics().create_count() == ds.metrics().destroy_count()
+    })
+    .await;
 }

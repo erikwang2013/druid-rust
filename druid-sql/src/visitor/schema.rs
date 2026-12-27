@@ -10,6 +10,14 @@ pub struct SchemaVisitor {
     pub columns: HashMap<String, HashSet<String>>,
 }
 
+/// 与 `visit_table_ref` 一致的表名约定：带 schema 时存 `schema.name`
+fn full_name(schema: &Option<String>, name: &str) -> String {
+    match schema {
+        Some(s) => format!("{s}.{name}"),
+        None => name.to_string(),
+    }
+}
+
 impl SchemaVisitor {
     pub fn new() -> Self {
         SchemaVisitor {
@@ -56,36 +64,39 @@ impl SchemaVisitor {
 
     /// 访问 INSERT 语句
     pub fn visit_insert(&mut self, stmt: &InsertStatement) {
-        self.tables.insert(stmt.table.clone());
+        let table = full_name(&stmt.schema, &stmt.table);
+        self.tables.insert(table.clone());
         for col in &stmt.columns {
-            self.add_column(&stmt.table, col);
+            self.add_column(&table, col);
         }
         // VALUES 里的表达式可能含子查询（INSERT INTO t VALUES ((SELECT max(id) FROM u))），
         // 不遍历则表 u 完全不可见
         for row in &stmt.values {
             for value in row {
-                self.visit_expr(value, &stmt.table);
+                self.visit_expr(value, &table);
             }
         }
     }
 
     /// 访问 UPDATE 语句
     pub fn visit_update(&mut self, stmt: &UpdateStatement) {
-        self.tables.insert(stmt.table.clone());
+        let table = full_name(&stmt.schema, &stmt.table);
+        self.tables.insert(table.clone());
         for (col, val) in &stmt.sets {
-            self.add_column(&stmt.table, col);
-            self.visit_expr(val, &stmt.table);
+            self.add_column(&table, col);
+            self.visit_expr(val, &table);
         }
         if let Some(ref where_clause) = stmt.where_clause {
-            self.visit_expr(where_clause, &stmt.table);
+            self.visit_expr(where_clause, &table);
         }
     }
 
     /// 访问 DELETE 语句
     pub fn visit_delete(&mut self, stmt: &DeleteStatement) {
-        self.tables.insert(stmt.table.clone());
+        let table = full_name(&stmt.schema, &stmt.table);
+        self.tables.insert(table.clone());
         if let Some(ref where_clause) = stmt.where_clause {
-            self.visit_expr(where_clause, &stmt.table);
+            self.visit_expr(where_clause, &table);
         }
     }
 
@@ -97,13 +108,14 @@ impl SchemaVisitor {
             SQLStatement::Update(s) => self.visit_update(s),
             SQLStatement::Delete(s) => self.visit_delete(s),
             SQLStatement::CreateTable(s) => {
-                self.tables.insert(s.table.clone());
+                let table = full_name(&s.schema, &s.table);
+                self.tables.insert(table.clone());
                 for col in &s.columns {
-                    self.add_column(&s.table, &col.name);
+                    self.add_column(&table, &col.name);
                 }
             }
             SQLStatement::DropObject(s) => {
-                self.tables.insert(s.name.clone());
+                self.tables.insert(full_name(&s.schema, &s.name));
             }
         }
     }
@@ -111,12 +123,7 @@ impl SchemaVisitor {
     fn visit_table_ref(&mut self, tr: &TableReference) {
         match tr {
             TableReference::Table { name, schema, .. } => {
-                let full = if let Some(s) = schema {
-                    format!("{}.{}", s, name)
-                } else {
-                    name.clone()
-                };
-                self.tables.insert(full);
+                self.tables.insert(full_name(schema, name));
             }
             TableReference::SubQuery(stmt, _alias) => {
                 self.visit_statement(stmt);
@@ -343,6 +350,25 @@ mod tests {
         assert!(v.tables.contains("t"));
         // VALUES 里的子查询表不能被漏掉
         assert!(v.tables.contains("u"), "{:?}", v.tables);
+    }
+
+    #[test]
+    fn test_visitor_schema_qualified_dml() {
+        let v = visit(
+            "INSERT INTO db.users (id) VALUES (1); \
+             UPDATE db.orders SET total = 1 WHERE id = 2; \
+             DELETE FROM db.logs WHERE id = 3; \
+             CREATE TABLE db.t (id INT); DROP TABLE db.old_t",
+        );
+        assert!(v.tables.contains("db.users"), "{:?}", v.tables);
+        assert!(v.tables.contains("db.orders"), "{:?}", v.tables);
+        assert!(v.tables.contains("db.logs"), "{:?}", v.tables);
+        assert!(v.tables.contains("db.t"), "{:?}", v.tables);
+        assert!(v.tables.contains("db.old_t"), "{:?}", v.tables);
+        assert!(v.columns.get("db.users").unwrap().contains("id"));
+        assert!(v.columns.get("db.orders").unwrap().contains("total"));
+        assert!(v.columns.get("db.orders").unwrap().contains("id"));
+        assert!(v.columns.get("db.t").unwrap().contains("id"));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 # Druid-Rust 重构规划
 
 > 基于 [alibaba/druid](https://github.com/alibaba/druid) v1.2.24，按 `coding-to-rust/java-to-rust` 规则进行 Rust 重写。
+>
+> 注：1.4.x 审查后 `druid-proxy`（与 `PoolGuard` 重复）与 PSCache（未接线）已移除，`parser/dialects` 空壳已删除；当前解析器仅实现 MySQL 语义，最新结构见 README。
 
 ## 一、Druid 原始架构分析
 

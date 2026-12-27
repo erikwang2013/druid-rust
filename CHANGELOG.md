@@ -2,6 +2,42 @@
 
 All notable changes to Druid-Rust.
 
+## [1.5.0] - 2026-12-28
+
+> 审查修复版：修复 SQL 防火墙 4 个绕过、连接池启动竞态与静默失败，接线全部未生效配置并删除重复/空壳模块。测试总数 442 passed（2 ignored）。
+
+### Security — druid-wall
+
+- `deny_unparsable=false` 时解析失败路径改为 token 级逐语句检查：多语句策略、按语句归类 `deny_operations`（`EXPLAIN [ANALYZE]` 前缀剥离、`WITH` 按顶层 DML 归类）、SELECT INTO OUTFILE/DUMPFILE、UPDATE/DELETE 顶层 WHERE 强制均生效；修复 `SELECT 1; TRUNCATE TABLE users`、`WITH c AS (SELECT 1) DELETE FROM users`、`EXPLAIN ANALYZE DELETE FROM t LIMIT 1` 等绕过。
+- token 兜底同时检查 `deny_schemas`（覆盖 `WITH ... DELETE FROM mysql.user`、`INSERT INTO mysql.user SELECT ...` 等解析失败 DML）。
+- `deny_keywords` 遍历全部出现位置，修复 `SELECT my_union FROM t UNION SELECT 1` 以子串诱饵绕过首次匹配检查。
+- schema 限定 DML（`DELETE FROM db.users` 等 INSERT/UPDATE/DELETE/CREATE/DROP）进入 AST，WHERE 强制与 `deny_schemas` 生效。
+- `WallFilter` 将解析移出全局互斥锁（锁内查缓存 → 锁外完整检查 → 锁内写缓存）。
+
+### Fixed — druid-pool / druid-core
+
+- `init()` 预热完成前不再置位 inited，修复并发 `get_connection` 导致物理连接数超过 `max_active`；预热建连失败返回错误并清理已建连接。
+- `with_filters` 中 Filter 初始化失败改由 `init()` 返回 `Config` 错误（fail-closed）。
+- `test_on_borrow` 默认改为 false，且新建连接跳过借用校验。
+- `min_idle` 由驱逐循环按需补建；`max_lifetime` 不再被 `min_idle` 豁免；接线 `min_evictable_idle_time_ms` 语义；`close()` 并发关闭空闲连接。
+- 新增 `Driver::connect_with_properties`（默认转发 `connect`），`connection_properties` 生效；`validation_query` 生效（走 `Connection::query`）；`test_while_idle` 等效启用 KeepAlive 循环。
+- 新增 `PoolGuard::discard`；`close()` 并发关闭空闲连接，非 tokio 执行器自动退化为串行。
+
+### Changed — druid-sql / druid-wall
+
+- 解析器新增 `CAST(... AS type)`、窗口函数 `OVER (...)`（仅当 `OVER` 后紧跟 `(`，否则保持函数别名语义）、`FOR UPDATE`/`FOR SHARE [NOWAIT|SKIP LOCKED]`；递归深度上限 128→64（新增分支增大栈帧，防 debug 栈溢出）。
+
+### Fixed — other crates
+
+- `druid-stat`：SQL 统计淘汰改为按 `last_execute_time` LRU（毫秒精度）。
+- `druid-ha`：`validation_sql` 在健康检查中真正执行（直连底层连接，不污染 SQL 统计/不受 wall 影响）；探测 SQL 失败或超时时 `discard` 连接，避免取消的在途查询连接被当健康连接归还。
+- `druid-util`：`substitute_params_mysql` 的 `--` 注释判定仅认 ASCII 空白/控制字符，与 MySQL 及词法器一致。
+
+### Removed
+
+- 删除重复的 `druid-proxy` crate（与 `PoolGuard` 重复的 Filter 编排且未接入连接池）、根目录孤儿 `benches/pool_bench.rs`、`druid-sql` 方言空壳 `parser/dialects/`。
+- 删除未接线的 PSCache 及配置项（`pool_prepared_statements`、`max_pool_prepared_statement_per_connection_size`）、`driver_class_name`、`socket_timeout_secs`、`DruidError::SqlParse`。
+
 ## [1.4.0] - 2026-10-19
 
 > 功能版：宠物表情形态正式进入 `druid-console`，同时修复代理层语句钩子、

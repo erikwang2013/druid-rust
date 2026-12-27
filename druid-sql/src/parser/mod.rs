@@ -1,4 +1,3 @@
-pub mod dialects;
 pub mod lexer;
 
 use crate::ast::*;
@@ -16,13 +15,17 @@ pub trait SQLParser {
 }
 
 /// 递归深度上限 —— 递归下降每层嵌套消耗多个栈帧，
-/// 不设上限时超深嵌套（如几万个括号）会栈溢出 SIGSEGV，进程不可恢复
-const MAX_DEPTH: usize = 128;
+/// 不设上限时超深嵌套（如几万个括号）会栈溢出 SIGSEGV，进程不可恢复。
+/// 每层括号消耗 2 点深度（parse_expr + parse_primary），64 允许约 30 层括号，
+/// 并给 debug 构建的 2MiB 线程栈留足余量（128 时已会栈溢出）
+const MAX_DEPTH: usize = 64;
 
 /// 核心解析器（不特定于方言）
 pub struct Parser {
     lexer: Lexer,
     current: Token,
+    /// 单 token 预读缓冲（表别名与 FOR UPDATE 歧义判定需要看下一个 token）
+    peeked: Option<Token>,
     /// 当前递归深度，由 parse_select/parse_expr/parse_primary 等递归入口维护
     depth: usize,
 }
@@ -34,12 +37,23 @@ impl Parser {
         Parser {
             lexer,
             current,
+            peeked: None,
             depth: 0,
         }
     }
 
     fn advance(&mut self) {
-        self.current = self.lexer.next_token();
+        self.current = match self.peeked.take() {
+            Some(t) => t,
+            None => self.lexer.next_token(),
+        };
+    }
+
+    fn peek(&mut self) -> &Token {
+        if self.peeked.is_none() {
+            self.peeked = Some(self.lexer.next_token());
+        }
+        self.peeked.as_ref().expect("peek 刚填充")
     }
 
     /// 进入一层递归：超过上限立即返回 Err，返回前调用方负责 depth -= 1
@@ -198,30 +212,7 @@ impl Parser {
         };
 
         let order_by = if self.current == Token::Order {
-            self.advance();
-            self.expect(Token::By)?;
-            let mut items = Vec::new();
-            loop {
-                let expr = self.parse_expr()?;
-                let asc = match &self.current {
-                    Token::Asc => {
-                        self.advance();
-                        true
-                    }
-                    Token::Desc => {
-                        self.advance();
-                        false
-                    }
-                    _ => true,
-                };
-                items.push(OrderByExpr { expr, asc });
-                if self.current == Token::Comma {
-                    self.advance();
-                } else {
-                    break;
-                }
-            }
-            items
+            self.parse_order_by_items()?
         } else {
             Vec::new()
         };
@@ -252,6 +243,8 @@ impl Parser {
             offset = Some(self.parse_expr()?);
         }
 
+        let locking = self.parse_locking_clause()?;
+
         Ok(SelectStatement {
             with_cte,
             distinct,
@@ -264,7 +257,66 @@ impl Parser {
             order_by,
             limit,
             offset,
+            locking,
         })
+    }
+
+    fn parse_order_by_items(&mut self) -> ParseResult<Vec<OrderByExpr>> {
+        self.advance(); // skip ORDER
+        self.expect(Token::By)?;
+        let mut items = Vec::new();
+        loop {
+            let expr = self.parse_expr()?;
+            let asc = match &self.current {
+                Token::Asc => {
+                    self.advance();
+                    true
+                }
+                Token::Desc => {
+                    self.advance();
+                    false
+                }
+                _ => true,
+            };
+            items.push(OrderByExpr { expr, asc });
+            if self.current == Token::Comma {
+                self.advance();
+            } else {
+                break;
+            }
+        }
+        Ok(items)
+    }
+
+    /// `FOR UPDATE` / `FOR SHARE`，可跟 `NOWAIT` 或 `SKIP LOCKED`
+    fn parse_locking_clause(&mut self) -> ParseResult<Option<String>> {
+        if !matches!(&self.current, Token::Ident(w) if w.eq_ignore_ascii_case("FOR")) {
+            return Ok(None);
+        }
+        self.advance(); // skip FOR
+        let mode = match &self.current {
+            Token::Update => "UPDATE".to_string(),
+            Token::Ident(w) if w.eq_ignore_ascii_case("SHARE") => "SHARE".to_string(),
+            other => return Err(format!("unsupported FOR clause: {:?}", other)),
+        };
+        self.advance();
+        let mut s = format!("FOR {mode}");
+        if let Token::Ident(w) = &self.current {
+            if w.eq_ignore_ascii_case("NOWAIT") {
+                s.push_str(" NOWAIT");
+                self.advance();
+            } else if w.eq_ignore_ascii_case("SKIP") {
+                self.advance();
+                match &self.current {
+                    Token::Ident(x) if x.eq_ignore_ascii_case("LOCKED") => {
+                        s.push_str(" SKIP LOCKED");
+                        self.advance();
+                    }
+                    other => return Err(format!("expected LOCKED, got {:?}", other)),
+                }
+            }
+        }
+        Ok(Some(s))
     }
 
     fn parse_select_items(&mut self) -> ParseResult<Vec<SelectItem>> {
@@ -336,7 +388,16 @@ impl Parser {
                 schema,
             })
         } else {
-            let alias = if matches!(&self.current, Token::Ident(_) | Token::QuotedIdent(_))
+            // `FOR` 后紧跟 UPDATE/SHARE 是行锁子句，不是表别名
+            let next_is_lock_mode = match self.peek() {
+                Token::Update => true,
+                Token::Ident(w) => w.eq_ignore_ascii_case("SHARE"),
+                _ => false,
+            };
+            let for_locking = matches!(&self.current, Token::Ident(w) if w.eq_ignore_ascii_case("FOR"))
+                && next_is_lock_mode;
+            let alias = if !for_locking
+                && matches!(&self.current, Token::Ident(_) | Token::QuotedIdent(_))
                 && self.current != Token::As
             {
                 Some(self.parse_ident()?)
@@ -692,6 +753,18 @@ impl Parser {
                         Ok(SQLExpr::Identifier(vec![name, col]))
                     }
                 } else if self.current == Token::LParen {
+                    // CAST(expr AS type)
+                    if name.eq_ignore_ascii_case("CAST") {
+                        self.advance();
+                        let expr = self.parse_expr()?;
+                        self.expect(Token::As)?;
+                        let data_type = self.parse_data_type()?;
+                        self.expect(Token::RParen)?;
+                        return Ok(SQLExpr::Cast {
+                            expr: Box::new(expr),
+                            data_type,
+                        });
+                    }
                     // 函数调用
                     self.advance();
                     let mut distinct = false;
@@ -711,11 +784,12 @@ impl Parser {
                         }
                     }
                     self.expect(Token::RParen)?;
-                    Ok(SQLExpr::Function {
+                    let func = SQLExpr::Function {
                         name,
                         args,
                         distinct,
-                    })
+                    };
+                    self.parse_over(func)
                 } else {
                     Ok(SQLExpr::Identifier(vec![name]))
                 }
@@ -809,10 +883,11 @@ impl Parser {
                     self.parse_expr()?
                 };
                 self.expect(Token::RParen)?;
-                Ok(SQLExpr::Aggregate {
+                let agg = SQLExpr::Aggregate {
                     name: "COUNT".to_string(),
                     expr: Box::new(expr),
-                })
+                };
+                self.parse_over(agg)
             }
             _ => Err(format!(
                 "unexpected token in expression: {:?}",
@@ -850,11 +925,57 @@ impl Parser {
         })
     }
 
+    /// 函数调用后的 `OVER (PARTITION BY ... ORDER BY ...)`，无则原样返回
+    fn parse_over(&mut self, func: SQLExpr) -> ParseResult<SQLExpr> {
+        // 只有后面紧跟 `(` 才是窗口子句；否则 `SELECT foo() over FROM t` 的 over 是别名
+        if !matches!(&self.current, Token::Ident(w) if w.eq_ignore_ascii_case("OVER"))
+            || !matches!(self.peek(), Token::LParen)
+        {
+            return Ok(func);
+        }
+        self.advance(); // skip OVER
+        self.expect(Token::LParen)?;
+        let mut partition_by = Vec::new();
+        let mut order_by = Vec::new();
+        if matches!(&self.current, Token::Ident(w) if w.eq_ignore_ascii_case("PARTITION")) {
+            self.advance();
+            self.expect(Token::By)?;
+            loop {
+                partition_by.push(self.parse_expr()?);
+                if self.current == Token::Comma {
+                    self.advance();
+                } else {
+                    break;
+                }
+            }
+        }
+        if self.current == Token::Order {
+            order_by = self.parse_order_by_items()?;
+        }
+        self.expect(Token::RParen)?;
+        Ok(SQLExpr::WindowFunction {
+            function: Box::new(func),
+            partition_by,
+            order_by,
+        })
+    }
+
+    /// 解析 `schema.name` 或 `name`
+    fn parse_object_name(&mut self) -> ParseResult<(Option<String>, String)> {
+        let first = self.parse_ident()?;
+        if self.current == Token::Dot {
+            self.advance();
+            Ok((Some(first), self.parse_ident()?))
+        } else {
+            Ok((None, first))
+        }
+    }
+
     fn parse_insert(&mut self) -> ParseResult<InsertStatement> {
         let is_replace = self.current == Token::Replace;
         self.advance(); // skip INSERT/REPLACE
         self.expect(Token::Into)?;
-        let table = self.parse_ident()?;
+        let (schema, table) = self.parse_object_name()?;
 
         let columns = if self.current == Token::LParen {
             self.advance();
@@ -895,6 +1016,7 @@ impl Parser {
             }
         }
         Ok(InsertStatement {
+            schema,
             table,
             columns,
             values,
@@ -904,7 +1026,7 @@ impl Parser {
 
     fn parse_update(&mut self) -> ParseResult<UpdateStatement> {
         self.advance(); // skip UPDATE
-        let table = self.parse_ident()?;
+        let (schema, table) = self.parse_object_name()?;
         self.expect(Token::Set)?;
         let mut sets = Vec::new();
         loop {
@@ -925,6 +1047,7 @@ impl Parser {
             None
         };
         Ok(UpdateStatement {
+            schema,
             table,
             sets,
             where_clause,
@@ -934,7 +1057,7 @@ impl Parser {
     fn parse_delete(&mut self) -> ParseResult<DeleteStatement> {
         self.advance(); // skip DELETE
         self.expect(Token::From)?;
-        let table = self.parse_ident()?;
+        let (schema, table) = self.parse_object_name()?;
         let where_clause = if self.current == Token::Where {
             self.advance();
             Some(self.parse_expr()?)
@@ -942,6 +1065,7 @@ impl Parser {
             None
         };
         Ok(DeleteStatement {
+            schema,
             table,
             where_clause,
         })
@@ -958,7 +1082,7 @@ impl Parser {
         } else {
             false
         };
-        let table = self.parse_ident()?;
+        let (schema, table) = self.parse_object_name()?;
         self.expect(Token::LParen)?;
         let mut columns = Vec::new();
         loop {
@@ -1028,6 +1152,7 @@ impl Parser {
         self.expect(Token::RParen)?;
         Ok(CreateTableStatement {
             if_not_exists,
+            schema,
             table,
             columns,
         })
@@ -1130,10 +1255,11 @@ impl Parser {
         } else {
             false
         };
-        let name = self.parse_ident()?;
+        let (schema, name) = self.parse_object_name()?;
         Ok(DropStatement {
             object_type: obj_type,
             if_exists,
+            schema,
             name,
         })
     }
@@ -1856,5 +1982,193 @@ mod tests {
         assert!(parse_sql("SELECT 1)").is_err());
         // CTE 缺 AS
         assert!(parse_sql("WITH x (SELECT 1) SELECT * FROM x").is_err());
+    }
+
+    #[test]
+    fn test_schema_qualified_dml_parse_and_roundtrip() {
+        let SQLStatement::Insert(ins) = first("INSERT INTO db.t (a) VALUES (1)") else {
+            panic!("not insert")
+        };
+        assert_eq!(ins.schema.as_deref(), Some("db"));
+        assert_eq!(ins.table, "t");
+
+        let SQLStatement::Update(up) = first("UPDATE db.t SET a = 1 WHERE id = 2") else {
+            panic!("not update")
+        };
+        assert_eq!(up.schema.as_deref(), Some("db"));
+        assert_eq!(up.table, "t");
+
+        let SQLStatement::Delete(del) = first("DELETE FROM db.t WHERE id = 2") else {
+            panic!("not delete")
+        };
+        assert_eq!(del.schema.as_deref(), Some("db"));
+        assert_eq!(del.table, "t");
+
+        let SQLStatement::CreateTable(ct) = first("CREATE TABLE db.t (id INT)") else {
+            panic!("not create")
+        };
+        assert_eq!(ct.schema.as_deref(), Some("db"));
+        assert_eq!(ct.table, "t");
+
+        let SQLStatement::DropObject(dr) = first("DROP TABLE db.t") else {
+            panic!("not drop")
+        };
+        assert_eq!(dr.schema.as_deref(), Some("db"));
+        assert_eq!(dr.name, "t");
+
+        // 无 schema 时保持 None
+        let SQLStatement::Delete(plain) = first("DELETE FROM t WHERE id = 1") else {
+            panic!()
+        };
+        assert!(plain.schema.is_none());
+
+        // 格式化后可重新解析且语义一致
+        for sql in [
+            "INSERT INTO db.t (a) VALUES (1)",
+            "UPDATE db.t SET a = 1 WHERE id = 2",
+            "DELETE FROM db.t WHERE id = 2",
+            "CREATE TABLE db.t (id INT)",
+            "DROP TABLE db.t",
+        ] {
+            let stmt = first(sql);
+            let out = crate::format::format_statement(&stmt);
+            assert_eq!(out, sql);
+            assert_eq!(first(&out), stmt, "roundtrip 失败: {sql}");
+        }
+    }
+
+    #[test]
+    fn test_cast_expression() {
+        let SQLStatement::Select(s) =
+            first("SELECT CAST(id AS CHAR), CAST(x AS DECIMAL(10, 2)) FROM t")
+        else {
+            panic!("not select")
+        };
+        assert!(matches!(
+            &s.columns[0],
+            SelectItem::Expr(
+                SQLExpr::Cast { data_type, .. },
+                None
+            ) if data_type == "CHAR"
+        ));
+        assert!(matches!(
+            &s.columns[1],
+            SelectItem::Expr(
+                SQLExpr::Cast { data_type, .. },
+                None
+            ) if data_type == "DECIMAL(10, 2)"
+        ));
+        let out = crate::format::format_statement(&SQLStatement::Select(s));
+        assert_eq!(
+            out,
+            "SELECT CAST(id AS CHAR), CAST(x AS DECIMAL(10, 2)) FROM t"
+        );
+        assert!(parse_sql(&out).is_ok());
+    }
+
+    #[test]
+    fn test_window_function_expression() {
+        let SQLStatement::Select(s) =
+            first("SELECT ROW_NUMBER() OVER (PARTITION BY a ORDER BY b DESC) AS rn FROM t")
+        else {
+            panic!("not select")
+        };
+        let SelectItem::Expr(
+            SQLExpr::WindowFunction {
+                partition_by,
+                order_by,
+                ..
+            },
+            alias,
+        ) = &s.columns[0]
+        else {
+            panic!("not window: {:?}", s.columns[0])
+        };
+        assert_eq!(partition_by.len(), 1);
+        assert_eq!(order_by.len(), 1);
+        assert!(!order_by[0].asc);
+        assert_eq!(alias.as_deref(), Some("rn"));
+        let out = crate::format::format_statement(&SQLStatement::Select(s));
+        assert_eq!(
+            out,
+            "SELECT ROW_NUMBER() OVER (PARTITION BY a ORDER BY b DESC) AS rn FROM t"
+        );
+        assert!(parse_sql(&out).is_ok());
+
+        // COUNT(*) 聚合 + OVER 同样产出 WindowFunction
+        let SQLStatement::Select(s) = first("SELECT COUNT(*) OVER (PARTITION BY dept) FROM emp")
+        else {
+            panic!("not select")
+        };
+        assert!(matches!(
+            &s.columns[0],
+            SelectItem::Expr(SQLExpr::WindowFunction { .. }, None)
+        ));
+        let out = crate::format::format_statement(&SQLStatement::Select(s));
+        assert_eq!(out, "SELECT COUNT(*) OVER (PARTITION BY dept) FROM emp");
+        assert!(parse_sql(&out).is_ok());
+    }
+
+    #[test]
+    fn test_over_without_paren_is_alias() {
+        // OVER 后无 `(` 时是函数别名（MySQL 5.7 合法），不能被窗口子句分支吞掉
+        let SQLStatement::Select(s) = first("SELECT COUNT(*) over FROM t") else {
+            panic!("not select")
+        };
+        assert_eq!(
+            s.columns[0],
+            SelectItem::Expr(
+                SQLExpr::Aggregate {
+                    name: "COUNT".into(),
+                    expr: Box::new(SQLExpr::Wildcard),
+                },
+                Some("over".into())
+            )
+        );
+        let SQLStatement::Select(s) = first("SELECT foo() over FROM t") else {
+            panic!("not select")
+        };
+        assert_eq!(
+            s.columns[0],
+            SelectItem::Expr(
+                SQLExpr::Function {
+                    name: "foo".into(),
+                    args: vec![],
+                    distinct: false,
+                },
+                Some("over".into())
+            )
+        );
+    }
+
+    #[test]
+    fn test_locking_clause() {
+        let cases = [
+            ("SELECT * FROM t FOR UPDATE", "FOR UPDATE"),
+            ("SELECT * FROM t FOR SHARE", "FOR SHARE"),
+            ("SELECT * FROM t FOR UPDATE NOWAIT", "FOR UPDATE NOWAIT"),
+            (
+                "SELECT * FROM t FOR UPDATE SKIP LOCKED",
+                "FOR UPDATE SKIP LOCKED",
+            ),
+        ];
+        for (sql, expect) in cases {
+            let SQLStatement::Select(s) = first(sql) else {
+                panic!("not select")
+            };
+            assert_eq!(s.locking.as_deref(), Some(expect), "{sql}");
+            // FOR 不能被吃成表别名
+            let TableReference::Table { alias, .. } = s.from.as_ref().unwrap() else {
+                panic!()
+            };
+            assert!(alias.is_none(), "{sql} 的 FOR 被当成表别名");
+            let out = crate::format::format_statement(&SQLStatement::Select(s));
+            assert_eq!(out, sql);
+            assert!(parse_sql(&out).is_ok());
+        }
+        let SQLStatement::Select(s) = first("SELECT * FROM t") else {
+            panic!()
+        };
+        assert!(s.locking.is_none());
     }
 }

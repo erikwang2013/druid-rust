@@ -1,5 +1,7 @@
 # Druid Rust 单元测试报告
 
+> 历史快照（1.3.0 时期）。1.4.x 审查后 `druid-proxy` 已删除、PSCache 已移除，最新测试数字与分布见 README（当前 438 passed）。
+
 - 日期：2026-10-01
 - 版本：1.3.0
 - 命令：`cargo test --workspace`（分模块数字另以 `cargo test -p <crate>` 逐个核对）

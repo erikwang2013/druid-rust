@@ -886,8 +886,8 @@ fn test_exec_comment_depth_ceiling_denied() {
 
 /// 已声明的已知限制（非缺陷，金丝雀）：以下语句在默认配置下被拒，分两类。
 /// （a）druid-sql parser 覆盖缺口：SET / SHOW / UNION / ON DUPLICATE KEY /
-/// FOR UPDATE / CREATE TABLE ... ENGINE|CHECK —— 逃生开关 `deny_unparsable: false`
-/// （放开后仍保留关键字归类、INTO OUTFILE、多语句检查）；
+/// CREATE TABLE ... ENGINE|CHECK —— 逃生开关 `deny_unparsable: false`
+/// （放开后仍逐条保留关键字归类、INTO OUTFILE、多语句检查、UPDATE/DELETE 顶层 WHERE）；
 /// （b）刻意拒绝：`USE`（会绕过 deny_schemas，如 `USE mysql` 后 `SELECT * FROM user`）
 /// 与 `SET`（改变会话安全状态，如 `SET sql_mode` 影响后续语句的字符串解析语义）。
 /// 无状态文本墙无法安全放行，放行需先做专项风险决策。
@@ -898,7 +898,6 @@ fn known_limit_parser_gaps_and_deliberate_denials() {
     for sql in [
         "SET autocommit=0",
         "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a=1",
-        "SELECT * FROM t FOR UPDATE",
         "SELECT a FROM t1 UNION SELECT a FROM t2",
         "CREATE TABLE t (a INT) ENGINE=InnoDB",
         "CREATE TABLE t (a INT, CHECK (a > 0))",

@@ -255,6 +255,7 @@ async fn test_cancel_during_validate_closes_connection() {
     driver.validate_latency = Duration::from_millis(200);
     let closed = driver.closed.clone();
     let mut c = cfg("mock://a");
+    c.initial_size = 1; // 复用空闲连接才会触发借用校验
     c.test_on_borrow = true;
     let ds = DruidDataSource::new(driver, c);
     ds.init().await.unwrap();

@@ -10,10 +10,6 @@ pub enum DruidError {
     #[error("pool error: {0}")]
     Pool(String),
 
-    /// SQL 解析错误
-    #[error("sql parse error: {0}")]
-    SqlParse(String),
-
     /// SQL 防火墙错误
     #[error("wall error: {0}")]
     Wall(String),
@@ -41,10 +37,6 @@ mod tests {
         assert_eq!(
             DruidError::Pool("full".into()).to_string(),
             "pool error: full"
-        );
-        assert_eq!(
-            DruidError::SqlParse("bad token".into()).to_string(),
-            "sql parse error: bad token"
         );
         assert_eq!(
             DruidError::Wall("blocked".into()).to_string(),

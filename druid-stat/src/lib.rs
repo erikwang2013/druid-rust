@@ -84,7 +84,8 @@ pub struct DataSourceStat {
     pub idle_count: usize,
 }
 
-/// 取得（必要时创建）SQL 统计条目；表满时先按 `total_time_ms` 淘汰最小项
+/// 取得（必要时创建）SQL 统计条目；表满时按 `last_execute_time` 淘汰最久未执行项
+/// （LRU；从未执行过的 `None` 最先淘汰）
 ///
 /// 仅在新 key 且已满时做一次 O(n) 扫描，命中已有 key 的热路径无额外开销。
 fn upsert_sql_stat<'a>(
@@ -93,12 +94,12 @@ fn upsert_sql_stat<'a>(
     max_size: usize,
 ) -> &'a mut SqlStat {
     if max_size > 0 && !stats.contains_key(sql) && stats.len() >= max_size {
-        if let Some(min_key) = stats
+        if let Some(old_key) = stats
             .iter()
-            .min_by_key(|(_, v)| v.total_time_ms)
+            .min_by(|(_, a), (_, b)| a.last_execute_time.cmp(&b.last_execute_time))
             .map(|(k, _)| k.clone())
         {
-            stats.remove(&min_key);
+            stats.remove(&old_key);
         }
     }
     stats
@@ -138,7 +139,7 @@ impl StatFilter {
 
     /// 设置 SQL 统计表容量上限（默认 1000；0 表示不限制）
     ///
-    /// 超限后插入新 SQL 时淘汰 `total_time_ms` 最小的一条（对应 Java Druid 的 `maxSqlSize`）。
+    /// 超限后插入新 SQL 时淘汰最久未执行的一条（按 `last_execute_time` LRU；对应 Java Druid 的 `maxSqlSize`）。
     pub fn with_max_sql_size(mut self, max: usize) -> Self {
         self.max_sql_size = max;
         self
@@ -273,8 +274,12 @@ impl Filter for StatFilter {
             entry.total_time_ms += elapsed_ms;
             entry.max_time_ms = entry.max_time_ms.max(elapsed_ms);
             entry.rows_read += rows;
-            entry.last_execute_time =
-                Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
+            // 毫秒精度：LRU 淘汰按字符串比较时间，秒级精度在同秒内无法区分先后
+            entry.last_execute_time = Some(
+                chrono::Local::now()
+                    .format("%Y-%m-%d %H:%M:%S%.3f")
+                    .to_string(),
+            );
         }
         // 慢 SQL 日志在锁外打印：WARN 可能阻塞在文件/网络 sink 上，不能拖住全局统计锁
         if elapsed_ms >= self.slow_sql_ms {

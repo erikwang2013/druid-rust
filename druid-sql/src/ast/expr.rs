@@ -171,6 +171,8 @@ pub struct SelectStatement {
     pub order_by: Vec<OrderByExpr>,
     pub limit: Option<SQLExpr>,
     pub offset: Option<SQLExpr>,
+    /// `FOR UPDATE` / `FOR SHARE` 等行锁子句（规范化文本，None 表示无）
+    pub locking: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -225,6 +227,7 @@ pub struct JoinClause {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct InsertStatement {
+    pub schema: Option<String>,
     pub table: String,
     pub columns: Vec<String>,
     pub values: Vec<Vec<SQLExpr>>,
@@ -233,6 +236,7 @@ pub struct InsertStatement {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateStatement {
+    pub schema: Option<String>,
     pub table: String,
     pub sets: Vec<(String, SQLExpr)>,
     pub where_clause: Option<SQLExpr>,
@@ -240,6 +244,7 @@ pub struct UpdateStatement {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeleteStatement {
+    pub schema: Option<String>,
     pub table: String,
     pub where_clause: Option<SQLExpr>,
 }
@@ -247,6 +252,7 @@ pub struct DeleteStatement {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreateTableStatement {
     pub if_not_exists: bool,
+    pub schema: Option<String>,
     pub table: String,
     pub columns: Vec<ColumnDef>,
 }
@@ -272,5 +278,6 @@ pub enum DropObjectType {
 pub struct DropStatement {
     pub object_type: DropObjectType,
     pub if_exists: bool,
+    pub schema: Option<String>,
     pub name: String,
 }

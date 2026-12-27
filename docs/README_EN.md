@@ -1,7 +1,7 @@
 # Druid-Rust
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-431%20passed-green)]()
+[![Tests](https://img.shields.io/badge/tests-442%20passed-green)]()
 
 ![Druid-Rust mascot — the Druid Owl](assets/mascot.svg)
 
@@ -127,7 +127,8 @@ Background (tokio::spawn):
 ```
 druid-rust/
 ├── README.md              # Chinese documentation
-├── Cargo.toml             # Workspace root (10 crates)
+├── Cargo.toml             # Workspace root (9 crates)
+├── site/                  # Static site (Chinese/English, deployed separately)
 ├── docs/
 │   ├── assets/            # Project image assets
 │   │   ├── mascot.svg     #   Mascot "Xiao De" (shared by README + console)
@@ -147,10 +148,9 @@ druid-rust/
 ├── druid-filter/          # Filter chain: Filter trait, FilterChain, FilterAdapter
 ├── druid-wall/            # SQL firewall: WallChecker, WallProvider, WallFilter
 ├── druid-stat/            # Statistics: StatFilter, slow SQL, PoolMetrics
-├── druid-pool/            # Connection pool: DruidDataSource, PoolGuard, PSCache
+├── druid-pool/            # Connection pool: DruidDataSource, PoolGuard, background maintenance
 │   ├── benches/           # Performance benchmarks
 │   └── examples/          # Usage examples
-├── druid-proxy/           # Proxy layer: ProxyConnection, ProxyStatement
 ├── druid-ha/              # High availability: load balancing, failover
 └── druid-console/         # Web console: axum server, dashboard, JSON APIs
                            #   • /druid/stat.json, /druid/sql.json, /druid/slow-sql.json
@@ -168,7 +168,6 @@ druid-filter  ──────► druid-core
 druid-wall    ──────► druid-core   druid-sql   druid-filter
 druid-stat    ──────► druid-core   druid-filter   druid-util
 druid-pool    ──────► druid-core   druid-filter   druid-stat
-druid-proxy   ──────► druid-core   druid-filter
 druid-ha      ──────► druid-core   druid-pool
 druid-console ──────► druid-core   druid-stat
 ```
@@ -192,9 +191,9 @@ Six feature domains built around `druid-pool`, extended outward through the `dru
 | Auto-return | `PoolGuard` RAII — returned on drop |
 | Borrow timeout | `max_wait_ms` with automatic error |
 | Eviction | Background task for idle connection cleanup |
-| KeepAlive | Background validation of idle connections |
-| Validation | `test_on_borrow` / `test_on_return` |
-| PSCache | PreparedStatement cache container (not yet wired into the borrow path) |
+| KeepAlive | Background validation of idle connections (`test_while_idle` also enables it) |
+| Validation | `test_on_borrow` (default false; reuses only validated idle connections — new connections skipped) / `test_on_return`; `validation_query` selects the validation SQL |
+| Min idle / lifetime | `min_idle` is refilled by the eviction loop; `max_lifetime` applies unconditionally |
 | Filter hooks | Complete FilterChain lifecycle integration |
 
 ### SQL Parser (druid-sql)
@@ -202,9 +201,9 @@ Six feature domains built around `druid-pool`, extended outward through the `dru
 | Feature | Coverage |
 |---------|----------|
 | Lexer | 80+ token types (keywords, identifiers, literals, operators, comments) |
-| Recursive descent | SELECT/JOIN/WHERE/GROUP/ORDER/LIMIT/INSERT/UPDATE/DELETE/CREATE/DROP |
-| Expressions | Arithmetic/comparison/logical/CASE WHEN/subqueries/IN/NOT IN/BETWEEN/NOT BETWEEN/LIKE/NOT LIKE/EXISTS/aggregates |
-| Dialects | 30 dialects (MySQL, PostgreSQL, Oracle, SQLServer, DB2, H2, ClickHouse, ...) |
+| Recursive descent | SELECT/JOIN/WHERE/GROUP/ORDER/LIMIT/FOR UPDATE/INSERT/UPDATE/DELETE/CREATE/DROP (including schema-qualified target tables) |
+| Expressions | Arithmetic/comparison/logical/function calls/CAST/window functions/CASE WHEN/subqueries/IN/NOT IN/BETWEEN/NOT BETWEEN/LIKE/NOT LIKE/EXISTS/aggregates |
+| Database type detection | `DbType` enum covers 30 database identifiers (the parser implements MySQL semantics) |
 | Schema visitor | Table and column reference extraction |
 | Formatter | AST ↔ SQL bidirectional conversion |
 
@@ -220,6 +219,8 @@ Six feature domains built around `druid-pool`, extended outward through the `dru
 | Keyword deny | Custom keyword blacklist |
 | Length limit | `max_sql_length` check |
 | Cache | 512-entry FIFO cache (oldest half evicted when full) with hit-rate stats |
+
+Unparsable SQL is denied by default (`deny_unparsable = true`, fail-closed). With `deny_unparsable = false` per-statement checks remain: multi-statement policy, per-statement `deny_operations` classification (`WITH` classified by its top-level DML), SELECT INTO OUTFILE/DUMPFILE, top-level WHERE enforcement for UPDATE/DELETE, and `deny_schemas` (including DML target tables).
 
 ### Statistics (druid-stat)
 
@@ -389,29 +390,24 @@ impl Filter for MyFilter {
 | `url` | String | — | Database URL |
 | `username` | String | — | Username |
 | `password` | String | — | Password |
-| `initial_size` | usize | 0 | Initial connections |
-| `min_idle` | usize | 0 | Min idle |
+| `initial_size` | usize | 0 | Initial connections (`init()` returns an error and cleans up if warmup fails) |
+| `min_idle` | usize | 0 | Min idle (refilled by the eviction loop; requires `time_between_eviction_runs_ms > 0`) |
 | `max_active` | usize | 8 | Max active |
 | `max_wait_ms` | u64 | 0 | Max wait (0=∞) |
-| `time_between_eviction_runs_ms` | u64 | 60000 | Eviction interval |
-| `min_evictable_idle_time_ms` | u64 | 1800000 | Min idle before eviction (30min) |
-| `max_evictable_idle_time_ms` | u64 | 25200000 | Max idle before eviction (7h) |
-| `max_lifetime_ms` | u64 | 0 | Absolute max lifetime of a connection (0 = unlimited). Measured from the **physical connection's creation time**, not its last-use time — otherwise hot connections that are returned frequently would never expire |
-| `test_on_borrow` | bool | true | Validate on borrow |
+| `time_between_eviction_runs_ms` | u64 | 60000 | Eviction interval (0 disables eviction and min_idle refill) |
+| `min_evictable_idle_time_ms` | u64 | 1800000 | Min idle before eviction (30min); applies while idle count is above `min_idle` |
+| `max_evictable_idle_time_ms` | u64 | 25200000 | Max idle for connections kept by `min_idle` (7h) |
+| `max_lifetime_ms` | u64 | 0 | Absolute max lifetime of a connection (0 = unlimited). Measured from the **physical connection's creation time**, not its last-use time — otherwise hot connections that are returned frequently would never expire; applies regardless of `min_idle` |
+| `test_on_borrow` | bool | false | Validate on borrow (only reused idle connections; freshly created connections are skipped) |
 | `test_on_return` | bool | false | Validate on return |
+| `test_while_idle` | bool | false | Validate while idle (equivalent to enabling the KeepAlive loop) |
+| `validation_query` | Option\<String\> | None | Validation SQL; when set, borrow/return/KeepAlive validation runs `Connection::query`, otherwise `Driver::validate` |
+| `validation_query_timeout_secs` | u64 | 0 | Validation query timeout (seconds, 0 = no timeout) |
 | `keep_alive` | bool | false | Enable KeepAlive |
 | `keep_alive_between_time_ms` | u64 | 120000 | KeepAlive interval |
-| `pool_prepared_statements` | bool | false | Creates the PSCache container only (not wired into the borrow path) |
-| `connect_timeout_secs` | u64 | 30 | Connect timeout |
-| `socket_timeout_secs` | u64 | 30 | Socket timeout (⚠️ not wired — see note below) |
-| `min_evictable_idle_time_ms` | u64 | 1800000 | Minimum idle lifetime (⚠️ not wired — see note below) |
-| `test_while_idle` | bool | false | Validate while idle (⚠️ not wired — see note below) |
 | `filters` | Vec\<String\> | [] | **Not wired.** A non-empty value makes `init()` return an error — use `DruidDataSource::with_filters(...)` to inject filters at construction instead |
-
-> ⚠️ The parameters below are **not wired** in the current version: setting them makes `init()` emit a
-> single summary warning and does not change behaviour:
-> `min_evictable_idle_time_ms`, `test_while_idle`, `validation_query`,
-> `connection_properties`, `socket_timeout_secs`, `driver_class_name`.
+| `connection_properties` | Vec\<String\> | [] | Connection properties (passed via `Driver::connect_with_properties`; default implementation forwards to `connect`) |
+| `connect_timeout_secs` | u64 | 30 | Connect timeout |
 
 ### WallConfig
 
@@ -462,7 +458,7 @@ Key differences from Java:
 cargo check --workspace          # Quick compile check
 cargo clippy --all-targets       # Lint check (current: 0 warnings)
 cargo fmt --all                  # Format
-cargo test --workspace           # 431 passed; 0 failed
+cargo test --workspace           # 442 passed; 0 failed (2 ignored)
 ```
 
 ### Benchmarks
@@ -483,15 +479,14 @@ cargo run --example basic
 |-------|-------|
 | druid-core | 49 |
 | druid-util | 57 |
-| druid-sql | 86 |
-| druid-wall | 63 |
-| druid-pool | 83 |
+| druid-sql | 92 |
+| druid-wall | 69 |
+| druid-pool | 89 |
 | druid-filter | 20 |
 | druid-console | 28 |
-| druid-stat | 22 |
-| druid-ha | 12 |
-| druid-proxy | 11 |
-| **Total** | **431** |
+| druid-stat | 23 |
+| druid-ha | 15 |
+| **Total** | **442** |
 
 ## Review Report
 
@@ -499,7 +494,7 @@ Latest code review: [REVIEW_REPORT.md](REVIEW_REPORT.md)
 
 - `cargo check`: ✅ Zero warnings
 - `cargo clippy --all-targets`: ✅ Zero warnings
-- `cargo test`: ✅ 431/431 passed
+- `cargo test`: ✅ 442/442 passed
 - `cargo fmt --check`: ✅ Consistent formatting
 
 ## License

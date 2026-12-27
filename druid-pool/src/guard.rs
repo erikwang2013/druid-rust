@@ -43,6 +43,7 @@ pub struct PoolGuard<D: Driver> {
     pub(crate) driver: Arc<D>,
     pub(crate) test_on_return: bool,
     pub(crate) validate_timeout_secs: u64,
+    pub(crate) validation_query: Option<String>,
 }
 
 impl<D: Driver> PoolGuard<D> {
@@ -54,6 +55,7 @@ impl<D: Driver> PoolGuard<D> {
         driver: Arc<D>,
         test_on_return: bool,
         validate_timeout_secs: u64,
+        validation_query: Option<String>,
     ) -> Self {
         PoolGuard {
             conn: None,
@@ -70,6 +72,7 @@ impl<D: Driver> PoolGuard<D> {
             driver,
             test_on_return,
             validate_timeout_secs,
+            validation_query,
         }
     }
 
@@ -84,6 +87,12 @@ impl<D: Driver> PoolGuard<D> {
     /// 连接 ID
     pub fn connection_id(&self) -> u64 {
         self.conn_id
+    }
+
+    /// 丢弃连接（不归还池中）：Drop 时计数归位并物理关闭。
+    /// 用于连接状态不可信（校验失败、在途查询被取消）时，避免脏连接回到空闲队列。
+    pub fn discard(mut self) {
+        self.healthy = false;
     }
 
     /// 执行 SQL（返回受影响行数）
@@ -232,10 +241,11 @@ impl<D: Driver> Drop for PoolGuard<D> {
                     self.validate_timeout_secs,
                     self.counted,
                 );
+                let validation_query = self.validation_query.take();
                 handle.spawn(async move {
                     // 校验窗口内连接**仍计入 active**：连接只是"在途"，尚未真正归位，
                     // 这样 create - destroy == idle + active 在归还全程成立（close() 也看得见它）
-                    if validate_with_timeout(&*driver, &conn, timeout)
+                    if validate_with_timeout(&*driver, &conn, validation_query.as_deref(), timeout)
                         .await
                         .is_err()
                     {

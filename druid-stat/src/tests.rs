@@ -79,7 +79,7 @@ fn test_rows_read_accumulates() {
 fn test_statement_error_counting() {
     let filter = StatFilter::new("ds", 1000);
     let ctx = FilterContext::new("ds").with_sql("BAD SQL");
-    let err = DruidError::SqlParse("syntax".into());
+    let err = DruidError::Database("syntax".into());
     filter.statement_error(&ctx, &err);
     filter.statement_error(&ctx, &err);
 
@@ -145,21 +145,50 @@ fn test_sql_stats_capacity_limit() {
 }
 
 #[test]
-fn test_sql_stats_evicts_lowest_total_time() {
-    let filter = StatFilter::new("ds", 1000).with_max_sql_size(2);
-    let ctx = |sql: &str| FilterContext::new("ds").with_sql(sql);
-    filter.statement_execute_after(&ctx("A"), 100, 0);
-    filter.statement_execute_after(&ctx("B"), 50, 0);
-    filter.statement_execute_after(&ctx("C"), 10, 0); // 超限，淘汰 B(50)
-
-    let stats = filter.get_sql_stats();
-    assert_eq!(stats.len(), 2);
-    let sqls: Vec<&str> = stats.iter().map(|s| s.sql.as_str()).collect();
-    assert!(sqls.contains(&"A"));
-    assert!(sqls.contains(&"C"));
+fn test_sql_stats_evicts_least_recently_executed() {
+    // LRU：淘汰最后执行时间最早的一条，而不是 total_time_ms 最小的一条
+    let mut stats: HashMap<String, SqlStat> = HashMap::new();
+    let mk = |sql: &str, total: u64, last: &str| SqlStat {
+        sql: sql.to_string(),
+        total_time_ms: total,
+        last_execute_time: Some(last.to_string()),
+        ..Default::default()
+    };
+    stats.insert("A".into(), mk("A", 1, "2026-01-01 00:00:01.000"));
+    stats.insert("B".into(), mk("B", 500, "2026-01-01 00:00:02.000"));
+    upsert_sql_stat(&mut stats, "C", 2);
+    assert!(!stats.contains_key("A"), "最久未执行的 A 应被淘汰");
+    assert!(stats.contains_key("B"), "执行更晚的 B 即使耗时更长也应保留");
+    assert!(stats.contains_key("C"), "新 SQL 应保留");
     // 已有 key 的更新不触发淘汰
-    filter.statement_execute_after(&ctx("A"), 1, 0);
-    assert_eq!(filter.get_sql_stats().len(), 2);
+    upsert_sql_stat(&mut stats, "B", 2);
+    assert_eq!(stats.len(), 2);
+}
+
+#[test]
+fn test_sql_stats_eviction_prefers_never_executed() {
+    // last_execute_time 为 None（仅出错、从未成功执行）的条目最先淘汰
+    let mut stats: HashMap<String, SqlStat> = HashMap::new();
+    stats.insert(
+        "ERR".into(),
+        SqlStat {
+            sql: "ERR".into(),
+            ..Default::default()
+        },
+    );
+    stats.insert(
+        "OK".into(),
+        SqlStat {
+            sql: "OK".into(),
+            total_time_ms: 1,
+            last_execute_time: Some("2026-01-01 00:00:01.000".into()),
+            ..Default::default()
+        },
+    );
+    upsert_sql_stat(&mut stats, "NEW", 2);
+    assert!(!stats.contains_key("ERR"));
+    assert!(stats.contains_key("OK"));
+    assert!(stats.contains_key("NEW"));
 }
 
 #[test]

@@ -139,6 +139,18 @@ fn visit(expr: &SQLExpr, ctx: &Ctx) -> Option<WallCheckResult> {
     None
 }
 
+/// 目标表/reference 的 schema 黑名单判定（DML/DDL 目标表同样适用）
+fn deny_schema(schema: &Option<String>, ctx: &Ctx) -> Option<WallCheckResult> {
+    let schema = schema.as_ref()?;
+    if ctx.schemas.iter().any(|d| d.eq_ignore_ascii_case(schema)) {
+        return Some(WallCheckResult::deny(format!(
+            "forbidden schema: {}",
+            schema
+        )));
+    }
+    None
+}
+
 /// 表引用：schema 黑名单判定 + 子查询继续下钻
 fn visit_table_ref(t: &TableReference, ctx: &Ctx) -> Option<WallCheckResult> {
     match t {
@@ -220,6 +232,9 @@ fn visit_stmt(stmt: &SQLStatement, ctx: &Ctx) -> Option<WallCheckResult> {
             }
         }
         SQLStatement::Insert(s) => {
+            if let Some(r) = deny_schema(&s.schema, ctx) {
+                return Some(r);
+            }
             for row in &s.values {
                 for val in row {
                     if let Some(r) = visit(val, ctx) {
@@ -229,6 +244,9 @@ fn visit_stmt(stmt: &SQLStatement, ctx: &Ctx) -> Option<WallCheckResult> {
             }
         }
         SQLStatement::Update(s) => {
+            if let Some(r) = deny_schema(&s.schema, ctx) {
+                return Some(r);
+            }
             for (_, val) in &s.sets {
                 if let Some(r) = visit(val, ctx) {
                     return Some(r);
@@ -241,6 +259,9 @@ fn visit_stmt(stmt: &SQLStatement, ctx: &Ctx) -> Option<WallCheckResult> {
             }
         }
         SQLStatement::Delete(s) => {
+            if let Some(r) = deny_schema(&s.schema, ctx) {
+                return Some(r);
+            }
             if let Some(ref w) = s.where_clause {
                 if let Some(r) = visit(w, ctx) {
                     return Some(r);
@@ -248,6 +269,9 @@ fn visit_stmt(stmt: &SQLStatement, ctx: &Ctx) -> Option<WallCheckResult> {
             }
         }
         SQLStatement::CreateTable(s) => {
+            if let Some(r) = deny_schema(&s.schema, ctx) {
+                return Some(r);
+            }
             // 列默认值表达式：MySQL/MariaDB 实测允许 RAND()/USER() 等非确定性函数
             // （INSERT 时求值），必须纳入函数黑名单检查
             for col in &s.columns {
@@ -258,7 +282,11 @@ fn visit_stmt(stmt: &SQLStatement, ctx: &Ctx) -> Option<WallCheckResult> {
                 }
             }
         }
-        _ => {}
+        SQLStatement::DropObject(s) => {
+            if let Some(r) = deny_schema(&s.schema, ctx) {
+                return Some(r);
+            }
+        }
     }
     None
 }

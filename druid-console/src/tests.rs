@@ -385,7 +385,7 @@ fn test_druid_config_serde_partial_json() {
     let cfg: druid_core::DruidConfig = serde_json::from_str(json).unwrap();
     assert_eq!(cfg.password, "");
     assert_eq!(cfg.max_active, 8); // serde default
-    assert!(cfg.test_on_borrow); // serde default = true
+    assert!(!cfg.test_on_borrow); // serde default = false
 }
 
 #[test]
