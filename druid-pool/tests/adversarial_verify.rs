@@ -420,21 +420,29 @@ async fn nested_timeout_cancel() {
 }
 
 /// 计数漂移穷举：连续 30 次在不同 await 点取消，waiting/active 不得累积漂移
+///
+/// 新连接跳过借用校验后，validate 窗口只出现在「复用空闲连接」路径：
+/// 因此前半轮在空池时取消 connect，后半轮先归还一条空闲连接再取消 validate。
 #[tokio::test]
 async fn repeated_cancellation_does_not_drift_counters() {
     let mut driver = MockDriver::new();
     driver.connect_latency = Duration::from_millis(30);
-    driver.validate_latency = Duration::from_millis(30);
+    driver.validate_latency = Duration::from_millis(60);
     let mut c = cfg("mock://a");
     c.max_active = 2;
-    c.initial_size = 1;
     c.test_on_borrow = true;
     let ds = DruidDataSource::new(driver, c);
     ds.init().await.unwrap();
 
     for i in 0..30u64 {
-        // 轮换取消窗口：5ms → connect 在途；40ms → validate 在途
-        let wait = if i % 5 < 2 { 5 } else { 40 };
+        let cancel_validate = i % 2 == 0;
+        if cancel_validate {
+            // 先借一条并归还，制造可复用的空闲连接（新连接跳过校验，归还很快）
+            let g = ds.get_connection().await.unwrap();
+            drop(g);
+        }
+        // 取消窗口：5ms → connect 在途（新连接）；或 validate 在途（60ms 校验，5ms 取消）
+        let wait = 5;
         let _ = tokio::time::timeout(Duration::from_millis(wait), ds.get_connection()).await;
         assert_eq!(ds.metrics().waiting(), 0, "第 {i} 轮取消后 waiting 漂移");
         assert_eq!(ds.active_count(), 0, "第 {i} 轮取消后 active 漂移");
@@ -1418,10 +1426,11 @@ async fn test_on_borrow_false_skips_validation() {
     assert_eq!(closed.load(Ordering::SeqCst), 0);
     assert_conserved(&ds, "test_on_borrow=false");
 
-    // 对照：开启校验后同一驱动必然失败并销毁连接
+    // 对照：开启校验后同一驱动必然失败并销毁连接（借用复用空闲连接才会校验）
     let driver = MockDriver::new();
     driver.validate_ok.store(false, Ordering::SeqCst);
     let mut c2 = cfg("mock://b");
+    c2.initial_size = 1;
     c2.test_on_borrow = true;
     let ds2 = DruidDataSource::new(driver, c2);
     ds2.init().await.unwrap();
@@ -1797,7 +1806,8 @@ async fn keepalive_window_does_not_break_min_idle_under_eviction() {
     c.keep_alive = true;
     c.keep_alive_between_time_ms = 30;
     c.time_between_eviction_runs_ms = 30;
-    c.max_evictable_idle_time_ms = 0; // 只要高于 min_idle 就驱逐，放大驱逐压力
+    c.min_evictable_idle_time_ms = 0; // 高于 min_idle 的空闲连接立即驱逐，放大驱逐压力
+    c.max_evictable_idle_time_ms = 600_000; // min_idle 之下的连接保留，守住下界
     let ds = DruidDataSource::new(driver, c);
     ds.init().await.unwrap();
 

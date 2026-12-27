@@ -21,6 +21,19 @@ pub trait Driver: Send + Sync + 'static {
         timeout: Option<Duration>,
     ) -> Result<Self::Connection, DruidError>;
 
+    /// 带连接属性的建连入口：默认忽略 `properties` 并转发给 [`Driver::connect`]，
+    /// 需要透传连接属性的驱动覆写本方法。
+    async fn connect_with_properties(
+        &self,
+        url: &str,
+        username: &str,
+        password: &str,
+        timeout: Option<Duration>,
+        _properties: &[String],
+    ) -> Result<Self::Connection, DruidError> {
+        self.connect(url, username, password, timeout).await
+    }
+
     /// 驱动名称
     fn name(&self) -> &'static str;
 
@@ -145,5 +158,61 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("connect refused"));
+    }
+
+    #[tokio::test]
+    async fn test_connect_with_properties_default_and_override() {
+        // 默认实现忽略 properties 并转发 connect
+        let conn = MockDriver
+            .connect_with_properties("url", "u", "p", None, &["charset=utf8".into()])
+            .await
+            .unwrap();
+        assert_eq!(conn.connection_id(), 42);
+
+        struct PropsDriver {
+            seen: std::sync::Mutex<Vec<String>>,
+        }
+        #[async_trait::async_trait]
+        impl Driver for PropsDriver {
+            type Connection = MockConn;
+            async fn connect(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: Option<Duration>,
+            ) -> Result<MockConn, DruidError> {
+                unreachable!("覆写 connect_with_properties 后不应走默认转发")
+            }
+            fn name(&self) -> &'static str {
+                "PropsDriver"
+            }
+            async fn validate(&self, _: &MockConn) -> Result<(), DruidError> {
+                Ok(())
+            }
+            async fn connect_with_properties(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: Option<Duration>,
+                properties: &[String],
+            ) -> Result<MockConn, DruidError> {
+                *self.seen.lock().unwrap() = properties.to_vec();
+                Ok(MockConn { id: 7 })
+            }
+        }
+        let driver = PropsDriver {
+            seen: std::sync::Mutex::new(vec![]),
+        };
+        let conn = driver
+            .connect_with_properties("url", "u", "p", None, &["useSSL=false".into()])
+            .await
+            .unwrap();
+        assert_eq!(conn.connection_id(), 7);
+        assert_eq!(
+            *driver.seen.lock().unwrap(),
+            vec!["useSSL=false".to_string()]
+        );
     }
 }

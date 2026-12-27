@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use druid_core::DruidError;
-use druid_pool::driver::Driver;
+use druid_pool::driver::{Connection, Driver};
 use druid_pool::DruidDataSource;
 
 /// 数据源节点状态
@@ -252,19 +252,44 @@ impl<D: Driver> HighAvailableDataSource<D> {
                 continue;
             }
 
-            // 探测借用业务连接池，超时防止单个节点挂住整个巡检任务
-            let ok = match tokio::time::timeout(timeout, node.datasource.get_connection()).await {
-                Ok(Ok(guard)) => {
-                    drop(guard);
-                    true
-                }
+            // 探测借用业务连接池（等待/建连超时），随后执行配置的 validation_sql；
+            // 借用或查询任一失败/超时都算探测失败
+            let validation_sql = self.validation_sql.as_str();
+            let guard = match tokio::time::timeout(timeout, node.datasource.get_connection()).await
+            {
+                Ok(Ok(g)) => Some(g),
                 Ok(Err(e)) => {
                     tracing::debug!("HA node {} 探测失败: {}", node.name, e);
-                    false
+                    None
                 }
                 Err(_) => {
                     tracing::warn!("HA node {} 探测超时（{:?}）", node.name, timeout);
-                    false
+                    None
+                }
+            };
+            let ok = match guard {
+                None => false,
+                Some(_guard) if validation_sql.is_empty() => true,
+                Some(guard) => {
+                    // 直接走底层连接（与 driver.validate 同层）：探测不经过节点池的
+                    // Filter 链（不污染 SQL 统计、不受 wall 规则影响）。查询失败或超时
+                    // 必须 discard：取消时查询可能仍在协议在途，不能把该连接当健康连接归还
+                    let sql_res =
+                        tokio::time::timeout(timeout, guard.connection().query(validation_sql))
+                            .await;
+                    match sql_res {
+                        Ok(Ok(_)) => true,
+                        Ok(Err(e)) => {
+                            tracing::debug!("HA node {} 探测 SQL 失败: {}", node.name, e);
+                            guard.discard();
+                            false
+                        }
+                        Err(_) => {
+                            tracing::warn!("HA node {} 探测 SQL 超时（{:?}）", node.name, timeout);
+                            guard.discard();
+                            false
+                        }
+                    }
                 }
             };
 

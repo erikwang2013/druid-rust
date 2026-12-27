@@ -1,11 +1,11 @@
 # Druid Rust
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-431%20passed-green)]()
+[![Tests](https://img.shields.io/badge/tests-442%20passed-green)]()
 
 ![Druid-Rust 项目宠物 · 德鲁伊猫头鹰「小德」](docs/assets/mascot.svg)
 
-[English Documentation](docs/README_EN.md) | 中文文档
+[在线站点](https://package.erik.xyz/druid-rust/) | [English Documentation](docs/README_EN.md) | 中文文档
 
 **Druid-Rust** 是 [Alibaba Druid](https://github.com/alibaba/druid) 的 Rust 移植版——将异步连接池、SQL 解析分析、安全防护与监控统计统合为一体，是 Rust 生态中功能最完整的数据库连接池之一。
 
@@ -68,7 +68,6 @@ SVG / PNG）**不是开源资产**，版权归作者所有。未经书面许可�
 - [从 Java Druid 迁移](#从-java-druid-迁移)
 - [部署运维](#部署运维)
 - [开发与测试](#开发与测试)
-- [审查报告](#审查报告)
 
 ## 架构设计
 
@@ -76,7 +75,7 @@ SVG / PNG）**不是开源资产**，版权归作者所有。未经书面许可�
 
 ### 分层架构
 
-10 个 crate 分为 7 层，依赖单向向下——上层可以依赖下层，下层永不反向依赖上层。
+9 个 crate 分为 7 层，依赖单向向下——上层可以依赖下层，下层永不反向依赖上层。
 `druid-pool` 是核心，其余 crate 围绕它提供解析、防护、观测与运维能力。
 
 ### 设计原则
@@ -153,7 +152,7 @@ PoolGuard::drop()                     ← RAII 自动归还
 ```
 druid-rust/
 ├── README.md                          # 项目说明（本文件）
-├── Cargo.toml                         # workspace 根，管理 10 个 crate
+├── Cargo.toml                         # workspace 根，管理 9 个 crate
 ├── docs/
 │   ├── assets/                        # ── 项目图像资源 ──
 │   │   ├── mascot.svg                 #   项目宠物「小德」（README + 控制台共用）
@@ -162,10 +161,7 @@ druid-rust/
 │   │   ├── features.svg               #   功能设计图
 │   │   └── lifecycle.svg              #   连接生命周期图
 │   ├── pet-expressions/               #   12 种表情形态 SVG（README 用）
-│   ├── PLAN.md                        # 重构规划文档
-│   ├── README_EN.md                   # 英文文档
-│   ├── TEST_REPORT.md                 # 测试报告
-│   └── REVIEW_REPORT.md               # 代码审查报告
+│   └── README_EN.md                   # 英文文档
 │
 ├── druid-core/                        # ── 层 0: 基础设施 ──
 │   └── src/{error.rs, types.rs, config.rs}
@@ -184,8 +180,7 @@ druid-rust/
 │        ├── token.rs                  # 80+ Token 定义 + 关键字映射
 │        ├── ast/expr.rs               # 22 种表达式 + 6 种语句 AST
 │        ├── parser/lexer.rs           # 词法分析器
-│        ├── parser/mod.rs             # 递归下降 Parser
-│        ├── parser/dialects/mysql.rs  # 方言扩展
+│        ├── parser/mod.rs             # 递归下降 Parser（MySQL 语义）
 │        ├── visitor/schema.rs         # SchemaStatVisitor
 │        └── format.rs                 # AST → SQL 字符串
 │
@@ -197,7 +192,7 @@ druid-rust/
 │        • FilterManager
 │
 ├── druid-wall/                        # ── 层 3: 防火墙 ──
-│   └── src/{config.rs, checker.rs, provider.rs, lib.rs}
+│   └── src/{config.rs, checker.rs, provider.rs, tokens.rs, lib.rs}
 │        • WallConfig 11 项安全配置
 │        • WallChecker AST 级安全检查
 │        • WallProvider 检查结果缓存（容量 512）
@@ -211,20 +206,14 @@ druid-rust/
 │        • PoolMetrics lock-free 指标
 │
 ├── druid-pool/                        # ── 层 4: 连接池 ──
-│   ├── src/{driver.rs, datasource.rs, pscache.rs}
+│   ├── src/{driver.rs, datasource.rs, background.rs, guard.rs}
 │   │    • Driver + Connection 异步 trait
 │   │    • DruidDataSource 核心实现
 │   │    • Semaphore 并发控制
-│   │    • 驱逐/KeepAlive 后台任务
+│   │    • 驱逐/KeepAlive/min_idle 补建后台任务
 │   │    • PoolGuard RAII 自动归还
-│   │    • PSCache 缓存容器（未接入借用路径）
 │   ├── benches/pool_bench.rs          # 性能基准
 │   └── examples/basic.rs              # 使用示例
-│
-├── druid-proxy/                       # ── 层 5: 代理 ──
-│   └── src/lib.rs
-│        • ProxyConnection 包装层
-│        • ProxyStatement Filter 拦截
 │
 ├── druid-ha/                          # ── 层 5: 高可用 ──
 │   └── src/lib.rs
@@ -252,7 +241,6 @@ druid-filter  ──────► druid-core
 druid-wall    ──────► druid-core   druid-sql   druid-filter
 druid-stat    ──────► druid-core   druid-filter   druid-util
 druid-pool    ──────► druid-core   druid-filter   druid-stat
-druid-proxy   ──────► druid-core   druid-filter
 druid-ha      ──────► druid-core   druid-pool
 druid-console ──────► druid-core   druid-stat
 ```
@@ -276,9 +264,9 @@ druid-console ──────► druid-core   druid-stat
 | 自动归还 | `PoolGuard` RAII，drop 时自动归还空闲队列 |
 | 获取超时 | `max_wait_ms` 超时自动返回错误 |
 | 空闲驱逐 | 后台 `tokio::spawn` 定时清理超时空闲连接 |
-| KeepAlive | 后台定时验证连接有效性（锁提前释放） |
-| 借还验证 | `test_on_borrow` / `test_on_return` 可选开启 |
-| PSCache | 提供 PreparedStatement 缓存容器（当前未接入借用路径） |
+| KeepAlive | 后台定时验证连接有效性（锁提前释放）；`test_while_idle` 等效启用 |
+| 借还验证 | `test_on_borrow`（默认 false，仅校验复用的空闲连接）/ `test_on_return` 可选开启；`validation_query` 可指定校验 SQL |
+| 最小空闲/寿命 | `min_idle` 由驱逐循环按需补建；`max_lifetime` 无条件生效 |
 | Filter 集成 | 构造期注入 Filter（`with_filters`），18 个生命周期钩子经 `guard.execute()/query()` 触发 |
 
 ### 2. SQL 解析器 (druid-sql)
@@ -286,9 +274,9 @@ druid-console ──────► druid-core   druid-stat
 | 功能 | 说明 |
 |------|------|
 | 词法分析 | 80+ Token 类型，关键字/标识符/字面量/操作符/注释 |
-| 递归下降解析 | SELECT/JOIN/WHERE/GROUP/ORDER/LIMIT/INSERT/UPDATE/DELETE/CREATE/DROP |
-| 表达式 | 算术/比较/逻辑/函数调用/CASE WHEN/子查询/IN/NOT IN/BETWEEN/NOT BETWEEN/LIKE/NOT LIKE/EXISTS/聚合 |
-| 30 种方言 | MySQL/PostgreSQL/Oracle/SQLServer/DB2/H2/ClickHouse/Doris/StarRocks/... |
+| 递归下降解析 | SELECT/JOIN/WHERE/GROUP/ORDER/LIMIT/FOR UPDATE/INSERT/UPDATE/DELETE/CREATE/DROP（含 schema 限定目标表） |
+| 表达式 | 算术/比较/逻辑/函数调用/CAST/窗口函数/CASE WHEN/子查询/IN/NOT IN/BETWEEN/NOT BETWEEN/LIKE/NOT LIKE/EXISTS/聚合 |
+| 数据类型识别 | `DbType` 枚举覆盖 30 种数据库标识（解析器当前按 MySQL 语义实现） |
 | Schema 提取 | `SchemaVisitor` 提取引用的表名和列名 |
 | 格式化 | AST → SQL 字符串双向转换 |
 
@@ -304,6 +292,8 @@ druid-console ──────► druid-core   druid-stat
 | 关键字 | 自定义禁止关键字列表 |
 | SQL 长度 | 最大长度限制 |
 | 缓存 | 512 条检查结果缓存（满时批量淘汰），命中率统计 |
+
+解析失败的 SQL 默认拒绝（`deny_unparsable = true`，fail-closed）。置 `false` 后仍保留逐条语句检查：多语句策略、按语句归类命中 `deny_operations`（`WITH` 按顶层 DML 归类）、SELECT INTO OUTFILE/DUMPFILE、UPDATE/DELETE 顶层 WHERE 强制、`deny_schemas`（含 DML 目标表）。
 
 ### 4. 监控统计 (druid-stat)
 
@@ -504,31 +494,24 @@ impl Filter for MyLogFilter {
 | `url` | String | — | 数据库连接 URL |
 | `username` | String | — | 用户名 |
 | `password` | String | — | 密码 |
-| `initial_size` | usize | 0 | 初始化连接数 |
-| `min_idle` | usize | 0 | 最小空闲连接数 |
+| `initial_size` | usize | 0 | 初始化连接数（预热失败时 `init()` 返回错误并清理已建连接） |
+| `min_idle` | usize | 0 | 最小空闲连接数（驱逐循环按需补建；需 `time_between_eviction_runs_ms > 0`） |
 | `max_active` | usize | 8 | 最大活跃连接数 |
 | `max_wait_ms` | u64 | 0 | 获取连接最大等待(0=无限) |
-| `time_between_eviction_runs_ms` | u64 | 60000 | 驱逐检查间隔 |
-| `min_evictable_idle_time_ms` | u64 | 1800000 | 连接最小空闲存活时间(30min) |
-| `max_evictable_idle_time_ms` | u64 | 25200000 | 连接最大空闲存活时间(7h) |
-| `max_lifetime_ms` | u64 | 0 | 连接绝对最大生命周期(0=不限制)，按**物理连接创建时刻**判定（非最近使用时刻） |
-| `test_on_borrow` | bool | true | 获取时验证 |
+| `time_between_eviction_runs_ms` | u64 | 60000 | 驱逐检查间隔（0=禁用驱逐与 min_idle 补建） |
+| `min_evictable_idle_time_ms` | u64 | 1800000 | 连接最小空闲存活时间(30min)；空闲数高于 `min_idle` 时按此阈值驱逐 |
+| `max_evictable_idle_time_ms` | u64 | 25200000 | `min_idle` 以内连接的最大空闲存活时间(7h) |
+| `max_lifetime_ms` | u64 | 0 | 连接绝对最大生命周期(0=不限制)，按**物理连接创建时刻**判定（非最近使用时刻，也不受 `min_idle` 豁免） |
+| `test_on_borrow` | bool | false | 获取时验证（仅校验复用的空闲连接；新建连接跳过） |
 | `test_on_return` | bool | false | 归还时验证 |
-| `test_while_idle` | bool | false | 空闲时验证 |
-| `validation_query` | Option\<String\> | None | 验证 SQL |
+| `test_while_idle` | bool | false | 空闲时验证（等效启用 KeepAlive 循环） |
+| `validation_query` | Option\<String\> | None | 验证 SQL；设置后借用/归还/KeepAlive 校验走 `Connection::query`，未设置走 `Driver::validate` |
 | `validation_query_timeout_secs` | u64 | 0 | 验证查询超时(秒，0=不超时) |
-| `pool_prepared_statements` | bool | false | 仅创建 PSCache 容器（未接入借用路径） |
-| `max_pool_prepared_statement_per_connection_size` | usize | 10 | PSCache 大小 |
 | `keep_alive` | bool | false | 启用 KeepAlive |
 | `keep_alive_between_time_ms` | u64 | 120000 | KeepAlive 间隔 |
 | `filters` | Vec\<String\> | [] | **未接线**：非空时 `init()` 直接报错，请改用 `DruidDataSource::with_filters(...)` |
-| `connection_properties` | Vec\<String\> | [] | 连接属性 |
+| `connection_properties` | Vec\<String\> | [] | 连接属性（经 `Driver::connect_with_properties` 传给驱动；默认实现转发到 `connect`） |
 | `connect_timeout_secs` | u64 | 30 | 连接超时 |
-| `socket_timeout_secs` | u64 | 30 | Socket 超时 |
-
-> ⚠️ 以下参数**当前未接线**，设置后 `init()` 只打印一条汇总告警、不改变行为：
-> `min_evictable_idle_time_ms`、`test_while_idle`、`validation_query`、
-> `connection_properties`、`socket_timeout_secs`、`driver_class_name`。
 
 ### WallConfig 安全参数
 
@@ -580,10 +563,10 @@ impl Filter for MyLogFilter {
 
 ```toml
 [workspace.package]
-version = "1.4.0"
+version = "1.5.0"
 ```
 
-所有 10 个子 crate 通过 `version.workspace = true` 继承，修改版本号只需改一处。
+所有 9 个子 crate 通过 `version.workspace = true` 继承，修改版本号只需改一处。
 
 ### 构建优化
 
@@ -599,7 +582,7 @@ cargo build --release    # LTO + codegen-units=1
 cargo check --workspace          # 快速检查编译
 cargo clippy --all-targets       # Lint 检查（当前: 0 warnings）
 cargo fmt --all                  # 格式化
-cargo test --workspace           # 431 passed; 0 failed
+cargo test --workspace           # 442 passed; 0 failed（另有 2 个 ignored）
 ```
 
 ### 运行基准
@@ -620,24 +603,14 @@ cargo run --example basic
 |-------|--------|
 | druid-core | 49 |
 | druid-util | 57 |
-| druid-sql | 86 |
-| druid-wall | 63 |
-| druid-pool | 83 |
+| druid-sql | 92 |
+| druid-wall | 69 |
+| druid-pool | 89 |
 | druid-filter | 20 |
 | druid-console | 28 |
-| druid-stat | 22 |
-| druid-ha | 12 |
-| druid-proxy | 11 |
-| **总计** | **431** |
-
-## 审查报告
-
-最新代码审查报告：[REVIEW_REPORT.md](docs/REVIEW_REPORT.md)
-
-- `cargo check`: ✅ 零警告
-- `cargo clippy --all-targets`: ✅ 零警告
-- `cargo test`: ✅ 431/431 通过
-- `cargo fmt --check`: ✅ 格式一致
+| druid-stat | 23 |
+| druid-ha | 15 |
+| **总计** | **442** |
 
 ## License
 

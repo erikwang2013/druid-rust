@@ -101,6 +101,10 @@ fn format_select(stmt: &SelectStatement) -> String {
         write!(s, " OFFSET {}", format_expr(offset)).unwrap();
     }
 
+    if let Some(ref locking) = stmt.locking {
+        write!(s, " {}", locking).unwrap();
+    }
+
     s
 }
 
@@ -108,7 +112,7 @@ fn format_insert(stmt: &InsertStatement) -> String {
     let mut s = String::new();
     let kw = if stmt.is_replace { "REPLACE" } else { "INSERT" };
     s.push_str(kw);
-    write!(s, " INTO {}", format_ident(&stmt.table)).unwrap();
+    write!(s, " INTO {}", format_object_name(&stmt.schema, &stmt.table)).unwrap();
 
     if !stmt.columns.is_empty() {
         let cols: Vec<String> = stmt.columns.iter().map(|c| format_ident(c)).collect();
@@ -129,7 +133,7 @@ fn format_insert(stmt: &InsertStatement) -> String {
 }
 
 fn format_update(stmt: &UpdateStatement) -> String {
-    let mut s = format!("UPDATE {}", format_ident(&stmt.table));
+    let mut s = format!("UPDATE {}", format_object_name(&stmt.schema, &stmt.table));
     let sets: Vec<String> = stmt
         .sets
         .iter()
@@ -143,7 +147,10 @@ fn format_update(stmt: &UpdateStatement) -> String {
 }
 
 fn format_delete(stmt: &DeleteStatement) -> String {
-    let mut s = format!("DELETE FROM {}", format_ident(&stmt.table));
+    let mut s = format!(
+        "DELETE FROM {}",
+        format_object_name(&stmt.schema, &stmt.table)
+    );
     if let Some(ref w) = stmt.where_clause {
         write!(s, " WHERE {}", format_expr(w)).unwrap();
     }
@@ -155,7 +162,7 @@ fn format_create_table(stmt: &CreateTableStatement) -> String {
     if stmt.if_not_exists {
         s.push_str("IF NOT EXISTS ");
     }
-    write!(s, "{} (", format_ident(&stmt.table)).unwrap();
+    write!(s, "{} (", format_object_name(&stmt.schema, &stmt.table)).unwrap();
     let cols: Vec<String> = stmt
         .columns
         .iter()
@@ -190,8 +197,16 @@ fn format_drop(stmt: &DropStatement) -> String {
     if stmt.if_exists {
         s.push_str("IF EXISTS ");
     }
-    s.push_str(&format_ident(&stmt.name));
+    s.push_str(&format_object_name(&stmt.schema, &stmt.name));
     s
+}
+
+/// `schema.name` / `name` 按需输出（每段独立 format_ident）
+fn format_object_name(schema: &Option<String>, name: &str) -> String {
+    match schema {
+        Some(s) => format!("{}.{}", format_ident(s), format_ident(name)),
+        None => format_ident(name),
+    }
 }
 
 /// 标识符按需加引号：不匹配 [A-Za-z_][A-Za-z0-9_]* 或是 SQL 关键字时用反引号包裹。
@@ -307,11 +322,7 @@ fn format_table_ref(tr: &TableReference) -> String {
             alias,
             schema,
         } => {
-            let mut s = if let Some(sch) = schema {
-                format!("{}.{}", format_ident(sch), format_ident(name))
-            } else {
-                format_ident(name)
-            };
+            let mut s = format_object_name(schema, name);
             if let Some(a) = alias {
                 write!(s, " {}", format_ident(a)).unwrap();
             }
@@ -900,6 +911,7 @@ mod tests {
             order_by: vec![],
             limit: None,
             offset: None,
+            locking: None,
         }));
         let out = format_statement(&stmt);
         assert_eq!(out, "SELECT * FROM LEFT JOIN b ON a.id = b.id");

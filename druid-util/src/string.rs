@@ -134,8 +134,12 @@ fn substitute_escaped(sql: &str, escaped: &[String]) -> String {
                 result.extend(&cs[i..end]);
                 i = end;
             }
+            // `--` 后只认 ASCII 空白/控制字符（与 MySQL 及 druid-sql 词法器一致；
+            // Unicode 空白如 U+00A0 在 MySQL 里不开始注释，`--\u{a0} ?` 的 `?` 仍是占位符）
             '-' if cs.get(i + 1) == Some(&'-')
-                && cs.get(i + 2).is_none_or(|c| c.is_whitespace()) =>
+                && cs
+                    .get(i + 2)
+                    .is_none_or(|c| c.is_ascii_whitespace() || c.is_ascii_control()) =>
             {
                 let end = line_comment_end(&cs, i);
                 result.extend(&cs[i..end]);
@@ -373,6 +377,21 @@ mod tests {
         assert_eq!(
             substitute_params_mysql("SELECT 5--2, ? FROM t", &["z"]),
             "SELECT 5--2, 'z' FROM t"
+        );
+        // `--` 后必须是 ASCII 空白/控制字符才开始注释：Unicode 空白（U+00A0/U+3000）
+        // 在 MySQL 里是普通字符，`?` 必须照常替换（曾因 char::is_whitespace 被误当注释）
+        assert_eq!(
+            substitute_params_mysql("SELECT 1 --\u{a0} ?", &["x"]),
+            "SELECT 1 --\u{a0} 'x'"
+        );
+        assert_eq!(
+            substitute_params_mysql("SELECT 1 --\u{3000} ?", &["x"]),
+            "SELECT 1 --\u{3000} 'x'"
+        );
+        // 真正的行注释（制表符/换行/行尾）里的 ? 不替换
+        assert_eq!(
+            substitute_params_mysql("SELECT ? --\t?\n, ?", &["a", "b"]),
+            "SELECT 'a' --\t?\n, 'b'"
         );
         // 未闭合的字符串 / 块注释：整段按原样保留，不误替换
         assert_eq!(substitute_params_mysql("SELECT 'a?", &["z"]), "SELECT 'a?");

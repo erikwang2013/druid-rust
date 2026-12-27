@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 readme = "../README.md"
-description = "Async connection pool for Druid-Rust — semaphore-based, eviction, KeepAlive, PSCache"
+description = "Async connection pool for Druid-Rust — semaphore-based, eviction, KeepAlive, min_idle refill"
 keywords = ["druid", "connection-pool", "database", "async"]
 categories = ["database"]
 

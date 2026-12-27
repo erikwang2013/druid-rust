@@ -24,10 +24,12 @@ pub struct WallConfig {
     /// 解析失败的 SQL 是否拒绝（fail-closed，默认 true）。
     ///
     /// 已知代价：druid-sql 尚未建模的合法语法（`SHOW`、`UNION`、
-    /// `INSERT ... ON DUPLICATE KEY UPDATE`、`SELECT ... FOR UPDATE`、
-    /// `CREATE TABLE ... ENGINE|CHECK` 等）也会落入这里被拒。需要放行时置 false
-    /// —— 此时仍保留：按首关键字归类命中 `deny_operations`、INTO OUTFILE/DUMPFILE、
-    /// 多语句检查；语句类型完全无法识别且 `deny_operations` 非空时依旧拒绝。
+    /// `INSERT ... ON DUPLICATE KEY UPDATE`、`CREATE TABLE ... ENGINE|CHECK` 等）
+    /// 也会落入这里被拒。需要放行时置 false —— 此时仍保留（逐条语句 token 级检查）：
+    /// 多语句检查；每条语句分别归类（`WITH` 按顶层 DML 关键字）命中 `deny_operations`；
+    /// SELECT 的 INTO OUTFILE/DUMPFILE；UPDATE/DELETE 缺少顶层 `WHERE` 且
+    /// `update_delete_require_where=true` 时拒绝；任一语句类型完全无法识别且
+    /// `deny_operations` 非空时依旧拒绝。
     ///
     /// 另有两条**刻意拒绝**（非 parser 缺口，置 false 也不会放行，只要
     /// `deny_operations` 非空）：`USE`（`USE mysql` 后 `SELECT * FROM user` 可绕过

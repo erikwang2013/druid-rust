@@ -1,10 +1,16 @@
 # Contributing to Druid-Rust
 
+## Branches
+
+- `dev`: default development branch (includes `site/`, planning and report docs).
+- `main`: release-only branch. Do not develop here; it is updated from `dev` at release time and excludes the static site, planning/report docs and dev tooling.
+
 ## Development Setup
 
 ```bash
-git clone https://github.com/alibaba/druid-rust.git
+git clone https://github.com/erikwang2013/druid-rust.git
 cd druid-rust
+git checkout dev
 cargo build
 ```
 
@@ -18,7 +24,7 @@ cargo test --workspace
 
 ## Project Structure
 
-10 crates in a Cargo workspace. See [README.md](README.md#项目结构) for the full layout.
+9 crates in a Cargo workspace. See [README.md](README.md#项目结构) for the full layout.
 
 ## Commit Style
 

@@ -487,3 +487,207 @@ fn test_transaction_control_allowed_without_smuggling() {
     assert!(check_sql(default_cfg(), "USE mysql").is_err());
     assert!(check_sql(default_cfg(), "SET SESSION sql_mode=''").is_err());
 }
+
+/// deny_unparsable=false 时仍须逐条检查：多语句策略、deny_operations、
+/// UPDATE/DELETE 顶层 WHERE、WITH 按顶层 DML 归类
+#[test]
+fn test_lax_mode_keeps_per_statement_checks() {
+    let lax = || WallConfig {
+        deny_unparsable: false,
+        ..Default::default()
+    };
+    // 第二条语句不可解析也必须被多语句策略拦住
+    assert!(check_sql(lax(), "SELECT 1; TRUNCATE TABLE users")
+        .unwrap_err()
+        .contains("multiple statements"));
+    assert!(check_sql(lax(), "SELECT 1").is_ok());
+
+    // 允许多语句时仍逐条按类型检查
+    let lax_multi = WallConfig {
+        deny_unparsable: false,
+        allow_multi_statements: true,
+        ..Default::default()
+    };
+    assert!(
+        check_sql(lax_multi.clone(), "SELECT 1; TRUNCATE TABLE users")
+            .unwrap_err()
+            .contains("TRUNCATE denied")
+    );
+    assert!(
+        check_sql(lax_multi.clone(), "SELECT 1; ALTER TABLE t ADD x INT")
+            .unwrap_err()
+            .contains("ALTER TABLE denied")
+    );
+    assert!(check_sql(lax_multi, "SELECT 1; SELECT 2").is_ok());
+
+    // WITH 前缀的 DML 不能借 SELECT 归类绕过
+    assert_eq!(
+        check_sql(lax(), "WITH c AS (SELECT 1) DELETE FROM users").unwrap_err(),
+        "DELETE without WHERE"
+    );
+    assert_eq!(
+        check_sql(lax(), "WITH c AS (SELECT 1) UPDATE users SET a = 1").unwrap_err(),
+        "UPDATE without WHERE"
+    );
+    assert!(check_sql(lax(), "WITH c AS (SELECT 1) DELETE FROM users WHERE id = 1").is_ok());
+    let deny_delete = WallConfig {
+        deny_unparsable: false,
+        deny_operations: vec![DenyOperation::Delete],
+        update_delete_require_where: false,
+        ..Default::default()
+    };
+    assert!(check_sql(
+        deny_delete,
+        "WITH c AS (SELECT 1) DELETE FROM users WHERE id = 1"
+    )
+    .unwrap_err()
+    .contains("DELETE denied"));
+}
+
+/// deny_keywords 必须检查所有出现位置，不能被前面的诱饵标识符挡住
+#[test]
+fn test_deny_keywords_all_occurrences() {
+    let cfg = WallConfig {
+        deny_unparsable: false,
+        deny_keywords: vec!["union".into()],
+        ..Default::default()
+    };
+    assert!(
+        check_sql(cfg.clone(), "SELECT my_union FROM t UNION SELECT 1")
+            .unwrap_err()
+            .contains("forbidden: union")
+    );
+    // 只有诱饵子串（无真实关键字）仍放行
+    assert!(check_sql(cfg, "SELECT my_union FROM t").is_ok());
+}
+
+/// 带 schema 的 DML：目标表解析进 AST，require_where 与 deny_schemas 都生效
+#[test]
+fn test_schema_qualified_dml_rules() {
+    assert_eq!(
+        check_sql(default_cfg(), "DELETE FROM db.users").unwrap_err(),
+        "DELETE without WHERE"
+    );
+    assert_eq!(
+        check_sql(default_cfg(), "UPDATE db.users SET a = 1").unwrap_err(),
+        "UPDATE without WHERE"
+    );
+    assert!(check_sql(default_cfg(), "DELETE FROM db.users WHERE id = 1").is_ok());
+    assert!(check_sql(default_cfg(), "UPDATE db.users SET a = 1 WHERE id = 1").is_ok());
+    assert!(check_sql(default_cfg(), "INSERT INTO db.users (id) VALUES (1)").is_ok());
+
+    let cfg = WallConfig {
+        deny_schemas: vec!["mysql".into()],
+        ..Default::default()
+    };
+    for sql in [
+        "DELETE FROM mysql.user WHERE id = 1",
+        "UPDATE mysql.user SET a = 1 WHERE id = 1",
+        "INSERT INTO mysql.user (id) VALUES (1)",
+        "CREATE TABLE mysql.t (id INT)",
+    ] {
+        assert_eq!(
+            check_sql(cfg.clone(), sql).unwrap_err(),
+            "forbidden schema: mysql",
+            "{sql}"
+        );
+    }
+    // DROP TABLE 默认被 deny_operations 先拦；放开操作黑名单后 schema 规则接住
+    let schema_only = WallConfig {
+        deny_schemas: vec!["mysql".into()],
+        deny_operations: vec![],
+        ..Default::default()
+    };
+    assert_eq!(
+        check_sql(schema_only, "DROP TABLE mysql.t").unwrap_err(),
+        "forbidden schema: mysql"
+    );
+}
+
+/// 新增 parser 覆盖：CAST / 窗口函数 / FOR UPDATE 不再被默认配置误伤，
+/// 且其中嵌套的禁止函数仍由 AST 规则拦住
+#[test]
+fn test_new_parser_syntax_allowed_with_wall_rules() {
+    for sql in [
+        "SELECT CAST(id AS CHAR) FROM users",
+        "SELECT CAST(price AS DECIMAL(10, 2)) FROM items",
+        "SELECT ROW_NUMBER() OVER (PARTITION BY a ORDER BY b DESC) AS rn FROM t",
+        "SELECT COUNT(*) OVER (PARTITION BY dept) FROM emp",
+        "SELECT id FROM t FOR UPDATE",
+        "SELECT id FROM t FOR UPDATE SKIP LOCKED",
+        "SELECT id FROM t FOR SHARE",
+    ] {
+        assert!(check_sql(default_cfg(), sql).is_ok(), "{sql} 不应被误伤");
+    }
+    // 嵌套函数黑名单与 schema 规则递归进新 AST 节点
+    assert!(check_sql(default_cfg(), "SELECT CAST(SLEEP(1) AS CHAR)")
+        .unwrap_err()
+        .contains("forbidden function: SLEEP"));
+    assert!(check_sql(
+        default_cfg(),
+        "SELECT ROW_NUMBER() OVER (PARTITION BY a ORDER BY SLEEP(1)) FROM t"
+    )
+    .unwrap_err()
+    .contains("forbidden function: SLEEP"));
+    let cfg = WallConfig {
+        deny_schemas: vec!["mysql".into()],
+        ..Default::default()
+    };
+    assert!(
+        check_sql(cfg, "SELECT CAST(id AS CHAR) FROM mysql.user WHERE id = 1")
+            .unwrap_err()
+            .contains("forbidden schema: mysql")
+    );
+}
+
+/// lax 模式：EXPLAIN [ANALYZE] 前缀必须剥离后再归类（EXPLAIN ANALYZE 会真正执行）
+#[test]
+fn test_lax_mode_explain_prefix_statement_checks() {
+    let lax = || WallConfig {
+        deny_unparsable: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        check_sql(lax(), "EXPLAIN ANALYZE DELETE FROM t LIMIT 1").unwrap_err(),
+        "DELETE without WHERE"
+    );
+    assert_eq!(
+        check_sql(lax(), "EXPLAIN ANALYZE UPDATE t SET a = 1 LIMIT 1").unwrap_err(),
+        "UPDATE without WHERE"
+    );
+    assert_eq!(
+        check_sql(lax(), "EXPLAIN WITH c AS (SELECT 1) DELETE FROM t").unwrap_err(),
+        "DELETE without WHERE"
+    );
+    assert!(check_sql(
+        lax(),
+        "EXPLAIN ANALYZE SELECT * FROM t INTO OUTFILE '/tmp/x'"
+    )
+    .unwrap_err()
+    .contains("INTO OUTFILE"));
+}
+
+/// lax 模式下解析失败的 DML 仍走 token 兜底检查目标表 schema 黑名单
+#[test]
+fn test_lax_mode_unparsable_dml_deny_schemas() {
+    let cfg = WallConfig {
+        deny_unparsable: false,
+        deny_schemas: vec!["mysql".into()],
+        ..Default::default()
+    };
+    for sql in [
+        "WITH c AS (SELECT 1) DELETE FROM mysql.user WHERE id = 1",
+        "DELETE FROM mysql.user WHERE id = 1 LIMIT 1",
+        "INSERT INTO mysql.user SELECT * FROM t",
+        "INSERT INTO `mysql`.user SELECT * FROM t",
+        "SELECT * FROM mysql.user UNION SELECT 1",
+    ] {
+        assert_eq!(
+            check_sql(cfg.clone(), sql).unwrap_err(),
+            "forbidden schema: mysql",
+            "{sql}"
+        );
+    }
+    // 非黑名单 schema / 普通限定列不受影响
+    assert!(check_sql(cfg, "SELECT t.id FROM t WHERE t.a = 1").is_ok());
+}

@@ -13,8 +13,6 @@ pub struct DruidConfig {
     /// 密码（序列化时不输出；反序列化时缺省为空串）
     #[serde(skip_serializing, default)]
     pub password: String,
-    /// 数据库驱动类名
-    pub driver_class_name: Option<String>,
 
     // 连接池参数
     /// 初始化连接数，默认 0
@@ -43,28 +41,20 @@ pub struct DruidConfig {
     pub max_lifetime_ms: u64,
 
     // 验证参数
-    /// 获取连接时是否验证
-    #[serde(default = "DruidConfig::default_true")]
+    /// 获取连接时是否验证（仅校验复用的空闲连接，新建连接跳过）
+    #[serde(default)]
     pub test_on_borrow: bool,
     /// 归还连接时是否验证
     #[serde(default)]
     pub test_on_return: bool,
-    /// 空闲检测时是否验证
+    /// 空闲检测时是否验证（开启则启动 KeepAlive 校验循环）
     #[serde(default)]
     pub test_while_idle: bool,
-    /// 验证查询 SQL
+    /// 验证查询 SQL（None 时由 Driver::validate 决定校验方式）
     pub validation_query: Option<String>,
     /// 验证查询超时(秒)
     #[serde(default)]
     pub validation_query_timeout_secs: u64,
-
-    // PSCache（开启后通过 pscache 模块缓存 PreparedStatement 引用）
-    /// 是否开启 PreparedStatement 缓存
-    #[serde(default)]
-    pub pool_prepared_statements: bool,
-    /// PSCache 最大缓存数
-    #[serde(default = "DruidConfig::default_max_pool_prepared_statement")]
-    pub max_pool_prepared_statement_per_connection_size: usize,
 
     // KeepAlive
     /// 是否开启 KeepAlive
@@ -78,7 +68,7 @@ pub struct DruidConfig {
     /// Filter 类名列表
     #[serde(default)]
     pub filters: Vec<String>,
-    /// 连接属性
+    /// 连接属性（建连时经 Driver::connect_with_properties 透传给驱动）
     #[serde(default)]
     pub connection_properties: Vec<String>,
 
@@ -86,9 +76,6 @@ pub struct DruidConfig {
     /// 连接超时(秒)
     #[serde(default = "DruidConfig::default_connect_timeout")]
     pub connect_timeout_secs: u64,
-    /// Socket 超时(秒)
-    #[serde(default = "DruidConfig::default_socket_timeout")]
-    pub socket_timeout_secs: u64,
 }
 
 impl DruidConfig {
@@ -98,19 +85,10 @@ impl DruidConfig {
     fn default_time_between_eviction_runs_ms() -> u64 {
         60_000
     }
-    fn default_true() -> bool {
-        true
-    }
-    fn default_max_pool_prepared_statement() -> usize {
-        10
-    }
     fn default_keep_alive_between_time_ms() -> u64 {
         120_000
     }
     fn default_connect_timeout() -> u64 {
-        30
-    }
-    fn default_socket_timeout() -> u64 {
         30
     }
     fn default_min_evictable() -> u64 {
@@ -125,7 +103,6 @@ impl DruidConfig {
             url: url.to_string(),
             username: username.to_string(),
             password: password.to_string(),
-            driver_class_name: None,
             initial_size: 0,
             min_idle: 0,
             max_active: Self::default_max_active(),
@@ -134,20 +111,16 @@ impl DruidConfig {
             min_evictable_idle_time_ms: Self::default_min_evictable(),
             max_evictable_idle_time_ms: Self::default_max_evictable(),
             max_lifetime_ms: 0,
-            test_on_borrow: true,
+            test_on_borrow: false,
             test_on_return: false,
             test_while_idle: false,
             validation_query: None,
             validation_query_timeout_secs: 0,
-            pool_prepared_statements: false,
-            max_pool_prepared_statement_per_connection_size:
-                Self::default_max_pool_prepared_statement(),
             keep_alive: false,
             keep_alive_between_time_ms: Self::default_keep_alive_between_time_ms(),
             filters: vec![],
             connection_properties: vec![],
             connect_timeout_secs: Self::default_connect_timeout(),
-            socket_timeout_secs: Self::default_socket_timeout(),
         }
     }
 
@@ -195,10 +168,12 @@ impl DruidConfig {
         if self.connect_timeout_secs == 0 {
             return Err(DruidError::Config("connect_timeout_secs is 0".into()));
         }
-        // KeepAlive 开着但间隔为 0：background.rs 的循环 sleep(0) 空转，每轮打库
+        // KeepAlive / test_while_idle 开着但间隔为 0：循环 sleep(0) 空转，每轮打库
         // （驱逐间隔 0 = 禁用循环，不是缺陷，故只校验这一项）
-        if self.keep_alive && self.keep_alive_between_time_ms == 0 {
-            return Err(DruidError::Config("keep_alive interval is 0".into()));
+        if (self.keep_alive || self.test_while_idle) && self.keep_alive_between_time_ms == 0 {
+            return Err(DruidError::Config(
+                "keep_alive/test_while_idle interval is 0".into(),
+            ));
         }
         Ok(())
     }
@@ -224,7 +199,6 @@ impl std::fmt::Debug for DruidConfig {
             .field("url", &url)
             .field("username", &self.username)
             .field("password", &"***")
-            .field("driver_class_name", &self.driver_class_name)
             .field("initial_size", &self.initial_size)
             .field("min_idle", &self.min_idle)
             .field("max_active", &self.max_active)
@@ -249,11 +223,6 @@ impl std::fmt::Debug for DruidConfig {
                 "validation_query_timeout_secs",
                 &self.validation_query_timeout_secs,
             )
-            .field("pool_prepared_statements", &self.pool_prepared_statements)
-            .field(
-                "max_pool_prepared_statement_per_connection_size",
-                &self.max_pool_prepared_statement_per_connection_size,
-            )
             .field("keep_alive", &self.keep_alive)
             .field(
                 "keep_alive_between_time_ms",
@@ -262,7 +231,6 @@ impl std::fmt::Debug for DruidConfig {
             .field("filters", &self.filters)
             .field("connection_properties", &properties)
             .field("connect_timeout_secs", &self.connect_timeout_secs)
-            .field("socket_timeout_secs", &self.socket_timeout_secs)
             .finish()
     }
 }
@@ -290,18 +258,15 @@ mod tests {
         assert_eq!(cfg.min_evictable_idle_time_ms, 1_800_000);
         assert_eq!(cfg.max_evictable_idle_time_ms, 25_200_000);
         assert_eq!(cfg.max_lifetime_ms, 0);
-        assert!(cfg.test_on_borrow);
+        assert!(!cfg.test_on_borrow);
         assert!(!cfg.test_on_return);
         assert!(!cfg.test_while_idle);
         assert_eq!(cfg.validation_query_timeout_secs, 0);
-        assert!(!cfg.pool_prepared_statements);
-        assert_eq!(cfg.max_pool_prepared_statement_per_connection_size, 10);
         assert!(!cfg.keep_alive);
         assert_eq!(cfg.keep_alive_between_time_ms, 120_000);
         assert!(cfg.filters.is_empty());
         assert!(cfg.connection_properties.is_empty());
         assert_eq!(cfg.connect_timeout_secs, 30);
-        assert_eq!(cfg.socket_timeout_secs, 30);
     }
 
     #[test]
@@ -429,15 +394,26 @@ mod tests {
         c.min_idle = c.max_active;
         assert!(c.validate().is_ok());
 
-        // KeepAlive 间隔 0 会让后台循环 sleep(0) 空转并每轮打库
+        // KeepAlive / test_while_idle 间隔 0 会让后台循环 sleep(0) 空转并每轮打库
         let mut c = base.clone();
         c.keep_alive = true;
         c.keep_alive_between_time_ms = 0;
         assert!(matches!(c.validate(), Err(DruidError::Config(_))));
-        // 关闭 KeepAlive 或给出正间隔则合法（驱逐间隔 0 = 禁用循环，不是缺陷）
+
+        let mut c = base.clone();
+        c.test_while_idle = true;
+        c.keep_alive_between_time_ms = 0;
+        assert!(matches!(c.validate(), Err(DruidError::Config(_))));
+
+        // 关闭开关或给出正间隔则合法（驱逐间隔 0 = 禁用循环，不是缺陷）
         let mut c = base.clone();
         c.time_between_eviction_runs_ms = 0;
         c.keep_alive = true;
+        c.keep_alive_between_time_ms = 1;
+        assert!(c.validate().is_ok());
+
+        let mut c = base.clone();
+        c.test_while_idle = true;
         c.keep_alive_between_time_ms = 1;
         assert!(c.validate().is_ok());
     }

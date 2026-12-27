@@ -12,7 +12,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::background::{self, spawn_close, validate_with_timeout};
 use crate::driver::{Connection, Driver};
 use crate::guard::PoolGuard;
-use crate::pscache::PSCache;
 
 /// 空闲池中的一条物理连接
 pub(crate) struct PoolEntry<C: Connection> {
@@ -47,9 +46,13 @@ pub struct DruidDataSource<D: Driver> {
     inner: Arc<Mutex<PoolInner<D::Connection>>>,
     filter_chain: Arc<FilterChain>,
     metrics: Arc<PoolMetrics>,
-    pscache: Mutex<PSCache>,
-    next_id: AtomicU64,
+    next_id: Arc<AtomicU64>,
+    /// 池已可用（预热完成）；init 预热期间 get_connection 报 not initialized
     inited: AtomicBool,
+    /// 已有人认领 init（拒绝重复 init）
+    init_started: AtomicBool,
+    /// with_filters 注入的 Filter 初始化失败信息，由 init() 返回（fail-closed）
+    filter_init_error: Option<String>,
     evict_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
     keepalive_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
@@ -67,11 +70,13 @@ impl<D: Driver> DruidDataSource<D> {
     /// 需要保留 Filter 句柄时传入 `Arc<StatFilter>` 等共享实例的克隆
     /// （`Arc<T: Filter>` 本身即 Filter）。
     pub fn with_filters(driver: D, config: DruidConfig, mut filters: Vec<Box<dyn Filter>>) -> Self {
-        if let Err(e) = FilterManager::init_filters(&mut filters) {
-            tracing::error!("Filter 初始化失败，仍按配置挂载: {}", e);
-        }
+        let filter_init_error = FilterManager::init_filters(&mut filters)
+            .err()
+            .map(|e| e.to_string());
         let chain = FilterManager::create_chain(&config.url, filters);
-        Self::build(driver, config, chain)
+        let mut ds = Self::build(driver, config, chain);
+        ds.filter_init_error = filter_init_error;
+        ds
     }
 
     /// 创建数据源并接管一个已构建好的 FilterChain
@@ -82,11 +87,6 @@ impl<D: Driver> DruidDataSource<D> {
     fn build(driver: D, config: DruidConfig, chain: FilterChain) -> Self {
         let max = config.max_active.max(1);
         let driver = Arc::new(driver);
-        let ps_cache_size = if config.pool_prepared_statements {
-            config.max_pool_prepared_statement_per_connection_size
-        } else {
-            0
-        };
         DruidDataSource {
             driver,
             config,
@@ -94,9 +94,10 @@ impl<D: Driver> DruidDataSource<D> {
             inner: Arc::new(Mutex::new(PoolInner::new())),
             filter_chain: Arc::new(chain),
             metrics: Arc::new(PoolMetrics::new()),
-            pscache: Mutex::new(PSCache::new(ps_cache_size)),
-            next_id: AtomicU64::new(1),
+            next_id: Arc::new(AtomicU64::new(1)),
             inited: AtomicBool::new(false),
+            init_started: AtomicBool::new(false),
+            filter_init_error: None,
             evict_handle: Mutex::new(None),
             keepalive_handle: Mutex::new(None),
         }
@@ -105,6 +106,9 @@ impl<D: Driver> DruidDataSource<D> {
     pub async fn init(&self) -> Result<(), DruidError> {
         if self.is_closed() {
             return Err(DruidError::Pool("datasource is closed".into()));
+        }
+        if let Some(msg) = &self.filter_init_error {
+            return Err(DruidError::Config(format!("Filter 初始化失败: {msg}")));
         }
         // 参数自洽性校验：initial_size > max_active 这类配置会静默开出借不出去的连接
         self.config.validate()?;
@@ -118,10 +122,9 @@ impl<D: Driver> DruidDataSource<D> {
                     .into(),
             ));
         }
-        if self.inited.swap(true, Ordering::SeqCst) {
+        if self.init_started.swap(true, Ordering::SeqCst) {
             return Err(DruidError::Pool("already initialized".into()));
         }
-        self.warn_ineffective_configs();
         self.filter_chain.data_source_inited();
 
         // initial_size <= max_active 已由 validate() 前置保证，无需再钳制
@@ -130,8 +133,15 @@ impl<D: Driver> DruidDataSource<D> {
             if self.is_closed() {
                 break; // close 与 init 竞态：停止回填
             }
-            let Ok(entry) = self.create_entry().await else {
-                continue;
+            let entry = match self.create_entry().await {
+                Ok(entry) => entry,
+                Err(e) => {
+                    // 预热失败：清理已建连接并允许重试 init，错误上抛给调用方
+                    background::cleanup_failed_init(&self.inner, &self.filter_chain, &self.metrics)
+                        .await;
+                    self.init_started.store(false, Ordering::SeqCst);
+                    return Err(e);
+                }
             };
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.closed {
@@ -149,18 +159,23 @@ impl<D: Driver> DruidDataSource<D> {
         if self.is_closed() {
             return Ok(()); // 已关闭：不再启动无人可停的后台循环
         }
+        // 预热完成后才对外可见：init 在途时并发借用报 not initialized，不会另建连接
+        self.inited.store(true, Ordering::SeqCst);
 
         // 后台维护循环（空闲驱逐 / KeepAlive）
         if self.config.time_between_eviction_runs_ms > 0 {
             let handle = background::spawn_eviction_loop::<D>(
                 self.inner.clone(),
+                self.driver.clone(),
                 self.filter_chain.clone(),
                 self.metrics.clone(),
+                self.semaphore.clone(),
+                self.next_id.clone(),
                 self.config.clone(),
             );
             *self.evict_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
         }
-        if self.config.keep_alive {
+        if self.config.keep_alive || self.config.test_while_idle {
             let handle = background::spawn_keepalive_loop::<D>(
                 self.inner.clone(),
                 self.driver.clone(),
@@ -181,37 +196,6 @@ impl<D: Driver> DruidDataSource<D> {
             initial
         );
         Ok(())
-    }
-
-    /// 提示配置了但当前版本未生效的配置项（一次性汇总，避免刷屏）
-    fn warn_ineffective_configs(&self) {
-        let d = DruidConfig::default();
-        let c = &self.config;
-        let mut items: Vec<&str> = Vec::new();
-        if c.min_evictable_idle_time_ms != d.min_evictable_idle_time_ms {
-            items.push("min_evictable_idle_time_ms");
-        }
-        if c.test_while_idle {
-            items.push("test_while_idle");
-        }
-        if c.validation_query.is_some() {
-            items.push("validation_query");
-        }
-        if c.socket_timeout_secs != d.socket_timeout_secs {
-            items.push("socket_timeout_secs");
-        }
-        if !c.connection_properties.is_empty() {
-            items.push("connection_properties");
-        }
-        if c.driver_class_name.is_some() {
-            items.push("driver_class_name");
-        }
-        if !items.is_empty() {
-            tracing::warn!("DruidDataSource 配置项未生效: {}", items.join(", "));
-        }
-        if c.pool_prepared_statements {
-            tracing::warn!("pool_prepared_statements 仅创建了 PSCache 容器，尚未接入借用路径");
-        }
     }
 
     fn is_closed(&self) -> bool {
@@ -257,6 +241,7 @@ impl<D: Driver> DruidDataSource<D> {
             self.driver.clone(),
             self.config.test_on_return,
             self.config.validation_query_timeout_secs,
+            self.config.validation_query.clone(),
         );
 
         // 1) 等待并发许可（max_active 闸门）
@@ -279,6 +264,7 @@ impl<D: Driver> DruidDataSource<D> {
         guard.counted = true;
 
         // 3) 复用空闲连接，或（无空闲/已过期时）新建
+        let mut created_new = false;
         match idle_entry.as_ref().filter(|e| self.entry_alive(e)) {
             Some(e) => {
                 self.metrics.inc_cache_hit();
@@ -298,16 +284,18 @@ impl<D: Driver> DruidDataSource<D> {
                 // connect 失败/被取消时 guard.conn 仍为空，Drop 只做计数归位
                 let c = self
                     .driver
-                    .connect(
+                    .connect_with_properties(
                         &self.config.url,
                         &self.config.username,
                         &self.config.password,
                         Some(self.config.connect_timeout()),
+                        &self.config.connection_properties,
                     )
                     .await?;
                 // 连接已产生，之后任何取消都由 Drop 负责关闭
                 guard.conn = Some(Arc::new(c));
                 guard.created_at = Instant::now();
+                created_new = true;
                 self.metrics.inc_create();
                 self.filter_chain.connection_created(id);
                 // connect 在途时可能已被 close()：不得交付 close() 看不见的连接（Drop 销毁它）
@@ -320,12 +308,14 @@ impl<D: Driver> DruidDataSource<D> {
         // 4) 借出前钩子
         self.filter_chain.connection_borrow_before(guard.conn_id);
 
-        // 5) 借用校验（受 validation_query_timeout_secs 约束，同时收窄取消窗口）
-        if self.config.test_on_borrow {
+        // 5) 借用校验（仅校验复用的空闲连接：新连接刚 connect 成功无需再验）
+        //    受 validation_query_timeout_secs 约束，同时收窄取消窗口
+        if self.config.test_on_borrow && !created_new {
             let conn = guard.conn.as_ref().expect("连接已在上一步创建或复用");
             if let Err(e) = validate_with_timeout(
                 &*self.driver,
                 conn,
+                self.config.validation_query.as_deref(),
                 self.config.validation_query_timeout_secs,
             )
             .await
@@ -364,11 +354,12 @@ impl<D: Driver> DruidDataSource<D> {
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let conn = self
             .driver
-            .connect(
+            .connect_with_properties(
                 &self.config.url,
                 &self.config.username,
                 &self.config.password,
                 Some(self.config.connect_timeout()),
+                &self.config.connection_properties,
             )
             .await
             .map(Arc::new)?;
@@ -425,10 +416,6 @@ impl<D: Driver> DruidDataSource<D> {
     pub fn metrics_arc(&self) -> Arc<PoolMetrics> {
         self.metrics.clone()
     }
-    /// PreparedStatement 缓存容器；⚠️ 当前仅暴露未接入借用路径，开关无实际效果
-    pub fn pscache(&self) -> &Mutex<PSCache> {
-        &self.pscache
-    }
 
     pub async fn close(&self) -> Result<(), DruidError> {
         self.stop_background_loops();
@@ -440,10 +427,31 @@ impl<D: Driver> DruidDataSource<D> {
             g.closed = true;
             g.idle.drain(..).collect()
         };
-        for e in conns {
+        for e in &conns {
             self.metrics.inc_destroy();
             self.filter_chain.connection_closed(e.id);
-            let _ = e.conn.close().await;
+        }
+        // 并发关闭空闲连接（串行 await 会让大池的 close() 随连接数线性变慢）；
+        // 非 tokio 执行器上 poll 时退化为串行，避免 tokio::spawn panic
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                let handles: Vec<_> = conns
+                    .into_iter()
+                    .map(|e| {
+                        handle.spawn(async move {
+                            let _ = e.conn.close().await;
+                        })
+                    })
+                    .collect();
+                for h in handles {
+                    let _ = h.await;
+                }
+            }
+            Err(_) => {
+                for e in conns {
+                    let _ = e.conn.close().await;
+                }
+            }
         }
         tracing::info!("DruidDataSource closed");
         Ok(())

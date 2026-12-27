@@ -174,6 +174,172 @@ fn ha_cfg(url: &str) -> druid_core::DruidConfig {
     c
 }
 
+/// 记录 query SQL 的探针连接；fail_query=true 时 query 总是报错，query_hang=true 时永久挂起
+#[derive(Debug)]
+struct QueryProbeConn {
+    id: u64,
+    queries: Arc<Mutex<Vec<String>>>,
+    fail_query: bool,
+    query_hang: bool,
+    closed: Arc<Mutex<bool>>,
+}
+
+#[async_trait::async_trait]
+impl Connection for QueryProbeConn {
+    async fn execute(&self, _: &str) -> Result<u64, DruidError> {
+        Ok(1)
+    }
+    async fn query(&self, sql: &str) -> Result<Vec<Vec<String>>, DruidError> {
+        self.queries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(sql.to_string());
+        if self.query_hang {
+            std::future::pending::<()>().await;
+        }
+        if self.fail_query {
+            return Err(DruidError::Database("validation failed".into()));
+        }
+        Ok(vec![])
+    }
+    async fn close(&self) -> Result<(), DruidError> {
+        *self.closed.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        Ok(())
+    }
+    async fn ping(&self) -> Result<(), DruidError> {
+        Ok(())
+    }
+    fn connection_id(&self) -> u64 {
+        self.id
+    }
+}
+
+#[derive(Debug)]
+struct QueryProbeDriver {
+    queries: Arc<Mutex<Vec<String>>>,
+    fail_query: bool,
+    query_hang: bool,
+    closed: Arc<Mutex<bool>>,
+}
+
+impl QueryProbeDriver {
+    fn new(fail_query: bool) -> Self {
+        QueryProbeDriver {
+            queries: Arc::new(Mutex::new(Vec::new())),
+            fail_query,
+            query_hang: false,
+            closed: Arc::new(Mutex::new(false)),
+        }
+    }
+    fn hanging() -> Self {
+        QueryProbeDriver {
+            queries: Arc::new(Mutex::new(Vec::new())),
+            fail_query: false,
+            query_hang: true,
+            closed: Arc::new(Mutex::new(false)),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Driver for QueryProbeDriver {
+    type Connection = QueryProbeConn;
+    async fn connect(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<std::time::Duration>,
+    ) -> Result<QueryProbeConn, DruidError> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Ok(QueryProbeConn {
+            id: NEXT_ID.fetch_add(1, Ordering::SeqCst),
+            queries: self.queries.clone(),
+            fail_query: self.fail_query,
+            query_hang: self.query_hang,
+            closed: self.closed.clone(),
+        })
+    }
+    fn name(&self) -> &'static str {
+        "QueryProbeDriver"
+    }
+    async fn validate(&self, _: &QueryProbeConn) -> Result<(), DruidError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn test_ha_health_check_runs_validation_sql() {
+    let mut ha = HighAvailableDataSource::new();
+    ha.set_validation_sql("SELECT 42");
+    let driver = QueryProbeDriver::new(false);
+    let queries = driver.queries.clone();
+    let ds = DruidDataSource::new(driver, ha_cfg("mock://n1"));
+    ds.init().await.unwrap();
+    ha.add_node("n1", ds, 1);
+    let ha = Arc::new(ha);
+
+    ha.run_health_check().await;
+    assert_eq!(ha.active_count(), 1);
+    assert_eq!(
+        *queries.lock().unwrap_or_else(|e| e.into_inner()),
+        vec!["SELECT 42".to_string()],
+        "健康检查必须执行配置的 validation_sql"
+    );
+}
+
+#[tokio::test]
+async fn test_ha_health_check_validation_sql_failure_marks_down() {
+    let mut ha = HighAvailableDataSource::new();
+    ha.set_validation_sql("SELECT 1 FROM healthy_check");
+    ha.set_failure_threshold(1);
+    let driver = QueryProbeDriver::new(true);
+    let queries = driver.queries.clone();
+    let ds = DruidDataSource::new(driver, ha_cfg("mock://n1"));
+    ds.init().await.unwrap();
+    ha.add_node("n1", ds, 1);
+    assert_eq!(ha.active_count(), 1);
+    let ha = Arc::new(ha);
+
+    ha.run_health_check().await;
+    assert_eq!(
+        ha.active_count(),
+        0,
+        "validation_sql 查询失败应计为探测失败并按阈值摘除节点"
+    );
+    assert_eq!(
+        *queries.lock().unwrap_or_else(|e| e.into_inner()),
+        vec!["SELECT 1 FROM healthy_check".to_string()]
+    );
+}
+
+/// 探测 SQL 超时：在途查询的 future 被取消，该连接必须被 discard 而不是当健康连接归还池
+#[tokio::test]
+async fn test_ha_probe_timeout_discards_inflight_connection() {
+    let mut ha = HighAvailableDataSource::new();
+    ha.set_validation_sql("SELECT SLEEP(10)");
+    ha.set_failure_threshold(1);
+    ha.set_probe_timeout(Duration::from_millis(20));
+    let driver = QueryProbeDriver::hanging();
+    let closed = driver.closed.clone();
+    let ds = DruidDataSource::new(driver, ha_cfg("mock://n1"));
+    ds.init().await.unwrap();
+    ha.add_node("n1", ds, 1);
+    let ha = Arc::new(ha);
+
+    ha.run_health_check().await;
+    assert_eq!(ha.active_count(), 0, "超时探测应计为失败并摘除节点");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(
+        *closed.lock().unwrap_or_else(|e| e.into_inner()),
+        "超时时的在途连接必须被物理关闭，不能归还空闲池"
+    );
+    assert!(
+        ha.get_datasource().await.is_err(),
+        "节点已被摘除，不应再返回该数据源"
+    );
+}
+
 #[tokio::test]
 async fn test_ha_round_robin() {
     let mut ha = HighAvailableDataSource::new();
