@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 620" width="1000" height="620" role="img" aria-labelledby="drFeatTitle drFeatDesc">
   <title id="drFeatTitle">Druid-Rust Features</title>
-  <desc id="drFeatDesc">Six capability domains: connection pool core, SQL parsing, firewall, monitoring, pluggable filters, high availability and proxy.</desc>
+  <desc id="drFeatDesc">Six capability domains: connection pool core, SQL parsing, firewall, monitoring, pluggable filters, high availability.</desc>
 
   <rect x="0" y="0" width="1000" height="620" rx="14" fill="#0b1b2b"/>
   <rect x="0.5" y="0.5" width="999" height="619" rx="13.5" fill="none" stroke="#1e3a5f"/>
@@ -17,7 +17,7 @@
     <circle cx="50" cy="196" r="2.5" fill="#4ade80" fill-opacity=".75"/><text x="62" y="200">Semaphore concurrency control</text>
     <circle cx="50" cy="224" r="2.5" fill="#4ade80" fill-opacity=".75"/><text x="62" y="228">PoolGuard RAII auto-return</text>
     <circle cx="50" cy="252" r="2.5" fill="#4ade80" fill-opacity=".75"/><text x="62" y="256">Idle eviction + KeepAlive</text>
-    <circle cx="50" cy="280" r="2.5" fill="#4ade80" fill-opacity=".75"/><text x="62" y="284">PSCache prepared statements</text>
+    <circle cx="50" cy="280" r="2.5" fill="#4ade80" fill-opacity=".75"/><text x="62" y="284">min_idle refill · validation SQL</text>
     <circle cx="50" cy="308" r="2.5" fill="#4ade80" fill-opacity=".75"/><text x="62" y="312">Borrow timeout · validation</text>
   </g>
 
@@ -30,7 +30,7 @@
     <circle cx="370" cy="196" r="2.5" fill="#22d3ee" fill-opacity=".75"/><text x="382" y="200">Lexer: 80+ tokens</text>
     <circle cx="370" cy="224" r="2.5" fill="#22d3ee" fill-opacity=".75"/><text x="382" y="228">Recursive-descent parser + AST</text>
     <circle cx="370" cy="252" r="2.5" fill="#22d3ee" fill-opacity=".75"/><text x="382" y="256">22 expressions · 6 statements</text>
-    <circle cx="370" cy="280" r="2.5" fill="#22d3ee" fill-opacity=".75"/><text x="382" y="284">30 database dialects</text>
+    <circle cx="370" cy="280" r="2.5" fill="#22d3ee" fill-opacity=".75"/><text x="382" y="284">30 database types · MySQL semantics</text>
     <circle cx="370" cy="308" r="2.5" fill="#22d3ee" fill-opacity=".75"/><text x="382" y="312">Schema extraction · formatting</text>
   </g>
 
@@ -44,7 +44,7 @@
     <circle cx="690" cy="224" r="2.5" fill="#fbbf24" fill-opacity=".75"/><text x="702" y="228">UPDATE / DELETE require WHERE</text>
     <circle cx="690" cy="252" r="2.5" fill="#fbbf24" fill-opacity=".75"/><text x="702" y="256">Block SELECT INTO OUTFILE</text>
     <circle cx="690" cy="280" r="2.5" fill="#fbbf24" fill-opacity=".75"/><text x="702" y="284">Multi-statement · length limits</text>
-    <circle cx="690" cy="308" r="2.5" fill="#fbbf24" fill-opacity=".75"/><text x="702" y="312">LRU 512-result check cache</text>
+    <circle cx="690" cy="308" r="2.5" fill="#fbbf24" fill-opacity=".75"/><text x="702" y="312">512-result check cache</text>
   </g>
 
   <rect x="24" y="344" width="300" height="228" rx="12" fill="#ffffff" fill-opacity=".03" stroke="#f472b6" stroke-opacity=".38"/>
@@ -76,13 +76,13 @@
   <rect x="664" y="344" width="300" height="228" rx="12" fill="#ffffff" fill-opacity=".03" stroke="#38bdf8" stroke-opacity=".38"/>
   <rect x="684" y="364" width="34" height="3" rx="1.5" fill="#38bdf8"/>
   <text x="684" y="394" font-family="ui-sans-serif, 'PingFang SC', sans-serif" font-size="15" font-weight="700" fill="#38bdf8">druid-ha</text>
-  <text x="684" y="412" font-family="ui-sans-serif, 'PingFang SC', sans-serif" font-size="10.5" fill="#7c93a8">High availability and proxy</text>
+  <text x="684" y="412" font-family="ui-sans-serif, 'PingFang SC', sans-serif" font-size="10.5" fill="#7c93a8">High availability</text>
   <line x1="684" y1="426" x2="944" y2="426" stroke="#ffffff" stroke-opacity=".08"/>
   <g font-family="ui-sans-serif, 'PingFang SC', sans-serif" font-size="11.5" fill="#cbd5e1">
     <circle cx="690" cy="444" r="2.5" fill="#38bdf8" fill-opacity=".75"/><text x="702" y="448">Weighted round-robin sources</text>
     <circle cx="690" cy="472" r="2.5" fill="#38bdf8" fill-opacity=".75"/><text x="702" y="476">Async health checks</text>
     <circle cx="690" cy="500" r="2.5" fill="#38bdf8" fill-opacity=".75"/><text x="702" y="504">Automatic failover</text>
     <circle cx="690" cy="528" r="2.5" fill="#38bdf8" fill-opacity=".75"/><text x="702" y="532">mark_down / mark_up</text>
-    <circle cx="690" cy="556" r="2.5" fill="#38bdf8" fill-opacity=".75"/><text x="702" y="560">ProxyConnection interception</text>
+    <circle cx="690" cy="556" r="2.5" fill="#38bdf8" fill-opacity=".75"/><text x="702" y="560">validation SQL health probe</text>
   </g>
 </svg>

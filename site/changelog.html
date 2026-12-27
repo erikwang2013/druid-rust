@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>版本日志 · Druid-Rust</title>
-  <meta name="description" content="Druid-Rust 版本日志：从 1.1.0 到 1.4.0 的功能、修复与安全变更。">
+  <meta name="description" content="Druid-Rust 版本日志：从 1.1.0 到 1.5.0 的功能、修复与安全变更。">
   <meta name="theme-color" content="#071420">
   <meta property="og:title" content="版本日志 · Druid-Rust">
   <meta property="og:description" content="逐版本记录 Druid-Rust 的功能、修复与安全变更。">
@@ -50,7 +50,7 @@
     "name": "Druid-Rust",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS, Windows",
-    "softwareVersion": "1.4.0",
+    "softwareVersion": "1.5.0",
     "programmingLanguage": "Rust",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
     "codeRepository": "https://github.com/erikwang2013/druid-rust",
@@ -123,6 +123,7 @@
     <div class="container docs-layout">
       <aside class="toc" aria-label="版本目录">
         <h2>版本</h2>
+        <a href="#v1-5-0">1.5.0</a>
         <a href="#v1-4-0">1.4.0</a>
         <a href="#v1-3-1">1.3.1</a>
         <a href="#v1-3-0">1.3.0</a>
@@ -133,10 +134,46 @@
       </aside>
 
       <article class="docs-body">
-        <details class="release" id="v1-4-0" open>
+        <details class="release" id="v1-5-0" open>
+          <summary>v1.5.0 <span class="release-date">2026-12-28</span><span class="tag tag-security">Security</span><span class="tag tag-breaking">Breaking</span><span class="tag tag-fixed">Fixed</span></summary>
+          <div class="release-body">
+            <p>审查修复版：修复 SQL 防火墙 4 个绕过、连接池启动竞态与静默失败，接线全部未生效配置并删除重复与空壳模块。测试总数达到 442。</p>
+            <h3>安全：SQL 防火墙</h3>
+            <ul>
+              <li><code>deny_unparsable = false</code> 时解析失败路径改为 token 级逐语句检查：多语句策略、按语句归类 <code>deny_operations</code>（<code>EXPLAIN [ANALYZE]</code> 前缀剥离、<code>WITH</code> 按顶层 DML 归类）、SELECT INTO OUTFILE/DUMPFILE、UPDATE/DELETE 顶层 WHERE 强制均生效。</li>
+              <li>token 兜底同时检查 <code>deny_schemas</code>，覆盖 <code>WITH ... DELETE FROM mysql.user</code>、<code>INSERT INTO mysql.user SELECT ...</code> 等解析失败 DML。</li>
+              <li><code>deny_keywords</code> 遍历全部出现位置，修复子串诱饵绕过首次匹配检查。</li>
+              <li>schema 限定 DML（<code>DELETE FROM db.users</code> 等 INSERT/UPDATE/DELETE/CREATE/DROP）进入 AST，WHERE 强制与 <code>deny_schemas</code> 生效。</li>
+              <li><code>WallFilter</code> 将解析移出全局互斥锁（锁内查缓存 → 锁外完整检查 → 锁内写缓存）。</li>
+            </ul>
+            <h3>修复：连接池与配置</h3>
+            <ul>
+              <li><code>init()</code> 预热完成前不再置位 inited，修复并发 <code>get_connection</code> 导致物理连接数超过 <code>max_active</code>；预热建连失败返回错误并清理已建连接。</li>
+              <li><code>with_filters</code> 中 Filter 初始化失败改由 <code>init()</code> 返回 <code>Config</code> 错误（fail-closed）。</li>
+              <li><code>test_on_borrow</code> 默认改为 false，且新建连接跳过借用校验。</li>
+              <li><code>min_idle</code> 由驱逐循环按需补建；<code>max_lifetime</code> 不再被 <code>min_idle</code> 豁免；接线 <code>min_evictable_idle_time_ms</code> 语义；<code>close()</code> 并发关闭空闲连接，非 tokio 执行器自动退化为串行。</li>
+              <li>新增 <code>Driver::connect_with_properties</code>（默认转发 <code>connect</code>），<code>connection_properties</code> 生效；<code>validation_query</code> 生效（走 <code>Connection::query</code>）；<code>test_while_idle</code> 等效启用 KeepAlive 循环；新增 <code>PoolGuard::discard</code>。</li>
+            </ul>
+            <h3>解析器与其它 crate</h3>
+            <ul>
+              <li>解析器新增 <code>CAST(... AS type)</code>、窗口函数 <code>OVER (...)</code>（仅当后面紧跟 <code>(</code>，否则保持函数别名）、<code>FOR UPDATE</code>/<code>FOR SHARE [NOWAIT|SKIP LOCKED]</code>；递归深度上限 128 降到 64。</li>
+              <li><code>druid-stat</code>：SQL 统计淘汰改为按 <code>last_execute_time</code> LRU（毫秒精度）。</li>
+              <li><code>druid-ha</code>：<code>validation_sql</code> 在健康检查中真正执行（直连底层连接，不污染统计/不受 wall 影响）；查询失败或超时丢弃连接。</li>
+              <li><code>druid-util</code>：<code>substitute_params_mysql</code> 的 <code>--</code> 注释判定仅认 ASCII 空白/控制字符。</li>
+            </ul>
+            <h3>破坏性变更与移除</h3>
+            <ul>
+              <li>删除重复的包装 crate、根目录孤儿 bench、方言空壳 <code>parser/dialects/</code>。</li>
+              <li>删除未接线的 PreparedStatement 缓存及三个未接线配置字段，删除 <code>DruidError::SqlParse</code>。</li>
+              <li><code>test_on_borrow</code> 默认值由 true 改为 false；版本升至 1.5.0。</li>
+            </ul>
+          </div>
+        </details>
+
+        <details class="release" id="v1-4-0">
           <summary>v1.4.0 <span class="release-date">2026-10-19</span><span class="tag tag-added">Added</span><span class="tag tag-fixed">Fixed</span></summary>
           <div class="release-body">
-            <p>功能版：宠物表情形态正式进入 druid-console，同时修复代理层语句钩子、鉴权下的 favicon 加载与 stable 工具链的 clippy 失败。测试总数 428 到 431。</p>
+            <p>功能版：宠物表情形态正式进入 druid-console，同时修复语句生命周期钩子、鉴权下的 favicon 加载与 stable 工具链的 clippy 失败。</p>
             <h3>新增</h3>
             <ul>
               <li>12 个表情 SVG 移入 <code>druid-console/assets/pet-expressions/</code> 并随 crate 发布，新增 <code>GET /druid/pet/&lt;name&gt;.svg</code> 路由。</li>
@@ -145,9 +182,9 @@
             </ul>
             <h3>修复</h3>
             <ul>
-              <li>代理层补齐 <code>statement_created</code>、<code>statement_error</code>、<code>statement_closed</code>，执行失败或被拦截时不再漏记错误。</li>
+              <li>语句生命周期补齐 <code>statement_created</code>、<code>statement_error</code>、<code>statement_closed</code>，执行失败或被拦截时不再漏记错误。</li>
               <li>鉴权开启后，<code>/druid/mascot.svg</code> 与 <code>/druid/pet/&lt;name&gt;.svg</code> 不再要求 Bearer token，favicon 不会 401。</li>
-              <li><code>WallProvider::new(..., 0)</code> 现在真正禁用缓存，与 PSCache 的 0=禁用语义一致。</li>
+              <li><code>WallProvider::new(..., 0)</code> 现在真正禁用缓存，与缓存 0=禁用语义一致。</li>
               <li>适配 Rust 1.99 stable 的 clippy，迁移到 <code>Atomic::try_update</code>。</li>
             </ul>
           </div>
@@ -168,7 +205,7 @@
             <ul>
               <li>吉祥物资产移入 crate 目录，修复 <code>cargo package</code> 缺文件导致的编译失败，并加防漂移测试。</li>
               <li><code>druid-wall</code> 与 <code>druid-console</code> 首次发布到 crates.io。</li>
-              <li>10 个 crate 补 <code>readme</code> 字段，crates.io 页面显示项目 README。</li>
+              <li>所有 crate 补 <code>readme</code> 字段，crates.io 页面显示项目 README。</li>
             </ul>
           </div>
         </details>
@@ -246,7 +283,7 @@
             <ul>
               <li>新增 CI workflow，覆盖 check、test、clippy、fmt 四个 job。</li>
               <li>补上 LICENSE、CHANGELOG、CONTRIBUTING 与 README 支付二维码。</li>
-              <li>10 个子 crate 补齐 description、keywords、categories 元数据。</li>
+              <li>各子 crate 补齐 description、keywords、categories 元数据。</li>
               <li>移除未使用的 sqlx、rand、tracing-subscriber 等依赖。</li>
             </ul>
           </div>
@@ -270,8 +307,8 @@
           <summary>v1.1.0 <span class="release-date">2026-07-31</span><span class="tag tag-added">Initial</span></summary>
           <div class="release-body">
             <ul>
-              <li>首次发布 10 个 crate。</li>
-              <li>基于 Semaphore 的异步连接池，支持驱逐、KeepAlive 与 PSCache。</li>
+              <li>首次发布核心 crate 集合。</li>
+              <li>基于 Semaphore 的异步连接池，支持驱逐与 KeepAlive。</li>
               <li>SQL 词法器、递归下降 Parser 与 30 种数据库方言。</li>
               <li>AST 级 SQL 防火墙、慢 SQL 检测、加权轮询高可用。</li>
               <li>axum Web 控制台、Filter 责任链、AES-256-GCM 工具。</li>

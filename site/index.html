@@ -56,7 +56,7 @@
       "name": "Druid-Rust",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Linux, macOS, Windows",
-      "softwareVersion": "1.4.0",
+      "softwareVersion": "1.5.0",
       "programmingLanguage": "Rust",
       "license": "https://www.apache.org/licenses/LICENSE-2.0",
       "codeRepository": "https://github.com/erikwang2013/druid-rust",
@@ -137,9 +137,9 @@
 
     <section class="stats-band" aria-label="项目数据">
       <div class="container stats-grid">
-        <div><strong>10</strong><span>crate 模块</span></div>
-        <div><strong>431</strong><span>测试通过</span></div>
-        <div><strong>30</strong><span>数据库方言</span></div>
+        <div><strong>9</strong><span>crate 模块</span></div>
+        <div><strong>442</strong><span>测试通过</span></div>
+        <div><strong>30</strong><span>数据库类型</span></div>
         <div><strong>12</strong><span>小德表情形态</span></div>
       </div>
     </section>
@@ -148,21 +148,21 @@
       <div class="container">
         <div class="section-head">
           <h2>连接池是核心，其余能力围绕它生长</h2>
-          <p>10 个 crate 分成 7 层，依赖单向向下。上层可以依赖下层，下层永不反向依赖上层。</p>
+          <p>9 个 crate 分成 7 层，依赖单向向下。上层可以依赖下层，下层永不反向依赖上层。</p>
         </div>
         <div class="bento">
           <figure class="bento-media">
-            <img src="/druid-rust/assets/architecture.svg" width="1000" height="620" alt="Druid-Rust 七层架构图，从基础设施到控制台共 10 个 crate" loading="lazy" decoding="async">
-            <figcaption>七层架构 · 10 个 crate · 依赖单向向下</figcaption>
+            <img src="/druid-rust/assets/architecture.svg" width="1000" height="620" alt="Druid-Rust 七层架构图，从基础设施到控制台共 9 个 crate" loading="lazy" decoding="async">
+            <figcaption>七层架构 · 9 个 crate · 依赖单向向下</figcaption>
           </figure>
           <div class="bento-stack">
             <article class="bento-tile">
               <h3>druid-pool</h3>
-              <p>Semaphore 精确并发控制、PoolGuard RAII 自动归还、空闲驱逐与 KeepAlive 保活。</p>
+              <p>Semaphore 精确并发控制、PoolGuard RAII 自动归还、空闲驱逐、min_idle 补建与 KeepAlive 保活。</p>
             </article>
             <article class="bento-tile">
               <h3>druid-wall</h3>
-              <p>AST 级 SQL 防火墙，解析失败默认拒绝，拦住注入、危险操作与无 WHERE 的更新。</p>
+              <p>AST 级 SQL 防火墙，解析失败默认拒绝；关闭 fail-closed 后仍逐条检查多语句、操作、WHERE 与 schema。</p>
             </article>
             <article class="bento-tile">
               <h3>druid-stat</h3>
@@ -183,19 +183,19 @@
           <article class="feature-row">
             <span class="feature-index">01</span>
             <h3>异步连接池</h3>
-            <p>基于 tokio 的全链路异步 I/O，支持预热、获取超时、借还验证、空闲驱逐与 KeepAlive。</p>
+            <p>基于 tokio 的全链路异步 I/O，支持预热、获取超时、借还验证、min_idle 补建、空闲驱逐与 KeepAlive。</p>
             <span class="crate-tag">druid-pool</span>
           </article>
           <article class="feature-row">
             <span class="feature-index">02</span>
             <h3>SQL 解析器</h3>
-            <p>80+ Token 词法分析、递归下降 Parser、22 种表达式与 30 种数据库方言适配。</p>
+            <p>80+ Token 词法分析、递归下降 Parser、CAST、窗口函数、FOR UPDATE 与 30 种数据库类型标识。</p>
             <span class="crate-tag">druid-sql</span>
           </article>
           <article class="feature-row">
             <span class="feature-index">03</span>
             <h3>SQL 防火墙</h3>
-            <p>操作黑名单、危险函数、强制 WHERE、文件写入与多语句检查，默认 fail-closed。</p>
+            <p>操作黑名单、危险函数、强制 WHERE、文件写入与多语句检查，默认 fail-closed，解析在全局锁外执行。</p>
             <span class="crate-tag">druid-wall</span>
           </article>
           <article class="feature-row">
@@ -206,8 +206,8 @@
           </article>
           <article class="feature-row">
             <span class="feature-index">05</span>
-            <h3>高可用与代理</h3>
-            <p>加权轮询多数据源、异步健康检查、自动故障切换，代理层拦截连接与语句。</p>
+            <h3>高可用数据源</h3>
+            <p>加权轮询多数据源、异步健康检查、自动故障切换与可配置 validation_sql 探测。</p>
             <span class="crate-tag">druid-ha</span>
           </article>
           <article class="feature-row">
@@ -235,12 +235,12 @@
             <span class="code-title">Cargo.toml</span>
             <button class="copy-btn" type="button">复制</button>
           </div>
-          <pre><code><span class="c"># 按需引入，版本统一为 1.4</span>
+          <pre><code><span class="c"># 按需引入，版本统一为 1.5</span>
 [dependencies]
-druid-core = "1.4"
-druid-pool = "1.4"
-druid-wall = "1.4"
-druid-stat = "1.4"
+druid-core = "1.5"
+druid-pool = "1.5"
+druid-wall = "1.5"
+druid-stat = "1.5"
 tokio = { version = "1", features = ["full"] }</code></pre>
         </div>
       </div>
@@ -271,7 +271,7 @@ tokio = { version = "1", features = ["full"] }</code></pre>
       <div class="container cta-inner">
         <div>
           <h2>连接池的事，交给小德</h2>
-          <p>Apache-2.0 许可，10 个 crate 可独立引入。</p>
+          <p>Apache-2.0 许可，9 个 crate 可独立引入。</p>
         </div>
         <div class="cta-actions">
           <a class="btn btn-primary" href="https://github.com/erikwang2013/druid-rust" target="_blank" rel="noopener">在 GitHub 查看源码</a>

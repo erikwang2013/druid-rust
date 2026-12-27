@@ -48,7 +48,7 @@
       "name": "Druid-Rust",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Linux, macOS, Windows",
-      "softwareVersion": "1.4.0",
+      "softwareVersion": "1.5.0",
       "codeRepository": "https://github.com/erikwang2013/druid-rust",
       "url": "https://package.erik.xyz/druid-rust/en/"
     },
@@ -115,7 +115,7 @@
 
       <article class="docs-body">
         <div class="note tip">
-          <strong>Current version:</strong> 1.4.0 · 431 tests passing · Apache-2.0. Dependency examples use version 1.4.
+          <strong>Current version:</strong> 1.5.0 · 442 tests passing · Apache-2.0. Dependency examples use version 1.5.
         </div>
 
         <h2 id="requirements">Requirements</h2>
@@ -133,12 +133,12 @@
             <span class="code-title">Cargo.toml</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre><code><span class="c"># Version 1.4</span>
+          <pre><code><span class="c"># Version 1.5</span>
 [dependencies]
-druid-core = "1.4"
-druid-pool = "1.4"
-druid-wall = "1.4"
-druid-stat = "1.4"
+druid-core = "1.5"
+druid-pool = "1.5"
+druid-wall = "1.5"
+druid-stat = "1.5"
 tokio = { version = "1", features = ["full"] }</code></pre>
         </div>
         <p>Or use cargo add:</p>
@@ -213,13 +213,13 @@ cargo run --example basic</code></pre>
           <pre><code>cargo check
 cargo tree -p druid-pool</code></pre>
         </div>
-        <p>The full workspace test run should report 431 passing tests.</p>
+        <p>The full workspace test run should report 442 passing tests.</p>
 
         <h2 id="faq">FAQ</h2>
         <h3>Why does init fail when I set filters?</h3>
         <p><code>DruidConfig::filters</code> is not wired. Use <code>DruidDataSource::with_filters(driver, config, filters)</code> to attach the chain at construction time.</p>
         <h3>Why is valid SQL rejected by the firewall?</h3>
-        <p>The firewall is fail-closed, so syntax the parser does not yet support is rejected, including UNION, SHOW, USE, SET and EXPLAIN FORMAT=TREE. Set <code>deny_unparsable = false</code> only after reviewing the risk.</p>
+        <p>The firewall is fail-closed. The parser supports CAST, window functions and FOR UPDATE, while UNION, SHOW, USE, SET, ON DUPLICATE KEY and EXPLAIN FORMAT=TREE remain unsupported. Set <code>deny_unparsable = false</code> only after reviewing the risk; even then, multi-statement, operation, WHERE and schema checks still run statement by statement.</p>
         <h3>Why does the console return 401?</h3>
         <p>With <code>start_server_with_token()</code>, data and page endpoints require <code>Authorization: Bearer &lt;token&gt;</code>. Static pet assets stay public so the browser can load the favicon.</p>
         <h3>Can I use sqlx or tokio-postgres directly?</h3>

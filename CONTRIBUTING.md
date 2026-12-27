@@ -1,10 +1,16 @@
 # Contributing to Druid-Rust
 
+## Branches
+
+- `dev`: default development branch (includes `site/`, planning and report docs).
+- `main`: release-only branch. Do not develop here; it is updated from `dev` at release time and excludes the static site, planning/report docs and dev tooling.
+
 ## Development Setup
 
 ```bash
 git clone https://github.com/erikwang2013/druid-rust.git
 cd druid-rust
+git checkout dev
 cargo build
 ```
 

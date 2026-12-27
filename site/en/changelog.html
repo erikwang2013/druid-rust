@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Changelog · Druid-Rust</title>
-  <meta name="description" content="Druid-Rust changelog: features, fixes and security changes from 1.1.0 through 1.4.0.">
+  <meta name="description" content="Druid-Rust changelog: features, fixes and security changes from 1.1.0 through 1.5.0.">
   <meta name="theme-color" content="#071420">
   <meta property="og:title" content="Changelog · Druid-Rust">
   <meta property="og:description" content="Every release, with the features, fixes and security boundaries it changed.">
@@ -20,7 +20,7 @@
   <meta property="og:image:alt" content="Druid-Rust project banner">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Changelog · Druid-Rust">
-  <meta name="twitter:description" content="Features, fixes and security changes from 1.1.0 through 1.4.0.">
+  <meta name="twitter:description" content="Features, fixes and security changes from 1.1.0 through 1.5.0.">
   <meta name="twitter:image" content="https://package.erik.xyz/druid-rust/assets/en/social-preview.png">
   <meta name="author" content="Erik">
   <meta name="keywords" content="Druid-Rust changelog,release notes,Rust connection pool">
@@ -40,7 +40,7 @@
     "@type": "TechArticle",
     "headline": "Druid-Rust Changelog",
     "name": "Changelog · Druid-Rust",
-    "description": "Druid-Rust changelog: features, fixes and security changes from 1.1.0 through 1.4.0.",
+    "description": "Druid-Rust changelog: features, fixes and security changes from 1.1.0 through 1.5.0.",
     "inLanguage": "en",
     "author": { "@type": "Person", "name": "Erik", "url": "https://erik.xyz" },
     "about": {
@@ -48,7 +48,7 @@
       "name": "Druid-Rust",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Linux, macOS, Windows",
-      "softwareVersion": "1.4.0",
+      "softwareVersion": "1.5.0",
       "codeRepository": "https://github.com/erikwang2013/druid-rust",
       "url": "https://package.erik.xyz/druid-rust/en/"
     },
@@ -104,6 +104,7 @@
     <div class="container docs-layout">
       <aside class="toc" aria-label="Versions">
         <h2>Versions</h2>
+        <a href="#v1-5-0">1.5.0</a>
         <a href="#v1-4-0">1.4.0</a>
         <a href="#v1-3-1">1.3.1</a>
         <a href="#v1-3-0">1.3.0</a>
@@ -114,10 +115,46 @@
       </aside>
 
       <article class="docs-body">
-        <details class="release" id="v1-4-0" open>
+        <details class="release" id="v1-5-0" open>
+          <summary>v1.5.0 <span class="release-date">2026-12-28</span><span class="tag tag-security">Security</span><span class="tag tag-breaking">Breaking</span><span class="tag tag-fixed">Fixed</span></summary>
+          <div class="release-body">
+            <p>Review release: fixes four SQL firewall bypass classes, the pool init race and silent failures, wires every previously unwired config field, and removes the duplicate proxy crate and stub modules. Tests reach 442.</p>
+            <h3>Security: SQL firewall</h3>
+            <ul>
+              <li>With <code>deny_unparsable = false</code>, the unparsable path now checks statement by statement from tokens: multi-statement policy, per-statement <code>deny_operations</code> (<code>EXPLAIN [ANALYZE]</code> prefix stripped, <code>WITH</code> classified by its top-level DML), SELECT INTO OUTFILE/DUMPFILE, and top-level WHERE enforcement for UPDATE/DELETE.</li>
+              <li>The token fallback also checks <code>deny_schemas</code>, covering unparsable DML such as <code>WITH ... DELETE FROM mysql.user</code> and <code>INSERT INTO mysql.user SELECT ...</code>.</li>
+              <li><code>deny_keywords</code> scans every occurrence, fixing a substring decoy that bypassed the first-match check.</li>
+              <li>Schema-qualified DML (<code>DELETE FROM db.users</code> and INSERT/UPDATE/CREATE/DROP) enters the AST, so WHERE enforcement and <code>deny_schemas</code> apply.</li>
+              <li><code>WallFilter</code> parses SQL outside the global mutex (cache lookup under lock, full check outside, insert under lock).</li>
+            </ul>
+            <h3>Fixed: pool and configuration</h3>
+            <ul>
+              <li><code>init()</code> no longer publishes <code>inited</code> before warm-up finishes, fixing concurrent <code>get_connection</code> calls exceeding <code>max_active</code>; warm-up failures now return an error and clean up created connections.</li>
+              <li><code>with_filters</code> now surfaces filter init failures from <code>init()</code> as a <code>Config</code> error (fail-closed).</li>
+              <li><code>test_on_borrow</code> defaults to false, and freshly created connections skip borrow validation.</li>
+              <li><code>min_idle</code> is refilled by the eviction loop; <code>max_lifetime</code> is no longer exempted by <code>min_idle</code>; <code>min_evictable_idle_time_ms</code> semantics are wired; <code>close()</code> closes idle connections concurrently with a non-tokio fallback.</li>
+              <li>New <code>Driver::connect_with_properties</code> (defaults to <code>connect</code>) makes <code>connection_properties</code> effective; <code>validation_query</code> works via <code>Connection::query</code>; <code>test_while_idle</code> enables the KeepAlive loop; new <code>PoolGuard::discard</code>.</li>
+            </ul>
+            <h3>Parser and other crates</h3>
+            <ul>
+              <li>The parser adds <code>CAST(... AS type)</code>, window functions <code>OVER (...)</code> (only when followed by <code>(</code>; otherwise it remains a function alias), and <code>FOR UPDATE</code>/<code>FOR SHARE [NOWAIT|SKIP LOCKED]</code>; max recursion depth drops from 128 to 64.</li>
+              <li><code>druid-stat</code>: SQL stats eviction is now LRU by <code>last_execute_time</code> (millisecond precision).</li>
+              <li><code>druid-ha</code>: <code>validation_sql</code> now actually runs during health checks (directly on the connection, without polluting stats or hitting the wall); failed or timed-out probes discard the connection.</li>
+              <li><code>druid-util</code>: <code>substitute_params_mysql</code> treats <code>--</code> as a comment only before ASCII whitespace/control characters.</li>
+            </ul>
+            <h3>Breaking changes and removals</h3>
+            <ul>
+              <li>Removed the duplicate wrapper crate, the orphan root bench, and the <code>parser/dialects/</code> stub.</li>
+              <li>Removed the unwired PreparedStatement cache and three unwired config fields, plus <code>DruidError::SqlParse</code>.</li>
+              <li><code>test_on_borrow</code> default changes from true to false; version bumps to 1.5.0.</li>
+            </ul>
+          </div>
+        </details>
+
+        <details class="release" id="v1-4-0">
           <summary>v1.4.0 <span class="release-date">2026-10-19</span><span class="tag tag-added">Added</span><span class="tag tag-fixed">Fixed</span></summary>
           <div class="release-body">
-            <p>Feature release: pet expression forms enter druid-console, alongside fixes for proxy statement hooks, authenticated favicon loading and clippy on the current stable toolchain. Tests grow from 428 to 431.</p>
+            <p>Feature release: pet expression forms enter druid-console, alongside fixes for statement lifecycle hooks, authenticated favicon loading and clippy on the current stable toolchain.</p>
             <h3>Added</h3>
             <ul>
               <li>12 expression SVGs move into <code>druid-console/assets/pet-expressions/</code> and ship with the crate. New <code>GET /druid/pet/&lt;name&gt;.svg</code> route.</li>
@@ -126,9 +163,9 @@
             </ul>
             <h3>Fixed</h3>
             <ul>
-              <li>The proxy layer now dispatches <code>statement_created</code>, <code>statement_error</code> and <code>statement_closed</code>, so failed or blocked statements are counted.</li>
+              <li>Statement lifecycle now dispatches <code>statement_created</code>, <code>statement_error</code> and <code>statement_closed</code>, so failed or blocked statements are counted.</li>
               <li>With authentication enabled, <code>/druid/mascot.svg</code> and <code>/druid/pet/&lt;name&gt;.svg</code> no longer require a Bearer token, so the favicon does not return 401.</li>
-              <li><code>WallProvider::new(..., 0)</code> truly disables caching, matching the PSCache zero-means-disabled semantics.</li>
+              <li><code>WallProvider::new(..., 0)</code> truly disables caching, matching the cache zero-means-disabled semantics.</li>
               <li>Clippy fixes for Rust 1.99 stable, including the move to <code>Atomic::try_update</code>.</li>
             </ul>
           </div>
@@ -149,7 +186,7 @@
             <ul>
               <li>Mascot assets move into the crate, fixing <code>cargo package</code> failures, with a drift test.</li>
               <li><code>druid-wall</code> and <code>druid-console</code> are published to crates.io for the first time.</li>
-              <li>All ten crates get <code>readme</code> metadata so crates.io shows the project README.</li>
+              <li>Every crate gets <code>readme</code> metadata so crates.io shows the project README.</li>
             </ul>
           </div>
         </details>
@@ -227,7 +264,7 @@
             <ul>
               <li>CI workflow with check, test, clippy and fmt jobs.</li>
               <li>LICENSE, CHANGELOG, CONTRIBUTING and payment QR codes in the README.</li>
-              <li>All ten crates get description, keywords and category metadata.</li>
+              <li>All crates get description, keywords and category metadata.</li>
               <li>Removed unused sqlx, rand and tracing-subscriber dependencies.</li>
             </ul>
           </div>
@@ -251,8 +288,8 @@
           <summary>v1.1.0 <span class="release-date">2026-07-31</span><span class="tag tag-added">Initial</span></summary>
           <div class="release-body">
             <ul>
-              <li>First release with ten crates.</li>
-              <li>Semaphore-based async pool with eviction, KeepAlive and PSCache.</li>
+              <li>First release of the core crate set.</li>
+              <li>Semaphore-based async pool with eviction and KeepAlive.</li>
               <li>SQL lexer, recursive-descent parser and 30 database dialects.</li>
               <li>AST-level SQL firewall, slow SQL detection and weighted round-robin HA.</li>
               <li>axum console, Filter chain architecture and AES-256-GCM helpers.</li>

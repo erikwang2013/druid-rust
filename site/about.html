@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>项目介绍 · Druid-Rust</title>
-  <meta name="description" content="Druid-Rust 是 Alibaba Druid 的 Rust 移植版：10 个 crate、7 层架构、异步连接池、SQL 解析、AST 防火墙与监控。">
+  <meta name="description" content="Druid-Rust 是 Alibaba Druid 的 Rust 移植版：9 个 crate、7 层架构、异步连接池、SQL 解析、AST 防火墙与监控。">
   <meta name="theme-color" content="#071420">
   <meta property="og:title" content="项目介绍 · Druid-Rust">
   <meta property="og:description" content="把 Alibaba Druid 的能力带进 Rust 异步世界。">
@@ -49,7 +49,7 @@
     "name": "Druid-Rust",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS, Windows",
-    "softwareVersion": "1.4.0",
+    "softwareVersion": "1.5.0",
     "programmingLanguage": "Rust",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
     "codeRepository": "https://github.com/erikwang2013/druid-rust",
@@ -124,7 +124,7 @@
           <h2>它是什么</h2>
         </div>
         <p class="lead" style="margin-bottom: 16px;">Druid-Rust 把 Java 生态里久经考验的连接池、SQL 解析、防火墙与监控能力，重写成一套 Rust crate。没有 JVM，没有 DI 容器，也没有 ORM 包装：连接、SQL 与指标都以明确的结构体和 trait 暴露。</p>
-        <p class="lead" style="margin-bottom: 16px;">项目按职责拆成 10 个 crate，可以只引入 <code>druid-pool</code> 使用连接池，也可以把 <code>druid-wall</code> 与 <code>druid-stat</code> 挂进 Filter 链，一次获得安全与可观测性。</p>
+        <p class="lead" style="margin-bottom: 16px;">项目按职责拆成 9 个 crate，可以只引入 <code>druid-pool</code> 使用连接池，也可以把 <code>druid-wall</code> 与 <code>druid-stat</code> 挂进 Filter 链，一次获得安全与可观测性。</p>
         <p class="lead" style="margin-bottom: 32px;">代码遵循 Apache-2.0。项目宠物与视觉资产版权归作者所有，商业使用需取得授权。</p>
         <figure class="figure">
           <img src="/druid-rust/assets/social-preview.png" width="1280" height="640" alt="Druid-Rust 项目横幅：小德立于连接池之上，标题为 Druid Rust" loading="lazy" decoding="async">
@@ -150,7 +150,7 @@
           </article>
           <article class="principle">
             <h3>类型安全</h3>
-            <p>DbType 枚举穷举 30 种数据库方言，SQL 语句与表达式是代数数据类型，编译器检查完整性。</p>
+            <p>DbType 枚举覆盖 30 种数据库类型标识（解析器按 MySQL 语义实现），SQL 语句与表达式是代数数据类型，编译器检查完整性。</p>
           </article>
           <article class="principle">
             <h3>零成本抽象</h3>
@@ -168,7 +168,7 @@
         </div>
         <figure class="figure">
           <img src="/druid-rust/assets/architecture.svg" width="1000" height="620" alt="Druid-Rust 七层架构图" loading="lazy" decoding="async">
-          <figcaption>七层架构：10 个 crate，依赖单向向下</figcaption>
+          <figcaption>七层架构：9 个 crate，依赖单向向下</figcaption>
         </figure>
         <figure class="figure">
           <img src="/druid-rust/assets/lifecycle.svg" width="1000" height="540" alt="Druid-Rust 连接生命周期图：创建、空闲、活跃、验证与销毁" loading="lazy" decoding="async">
@@ -180,17 +180,17 @@
     <section class="section reveal">
       <div class="container">
         <div class="section-head">
-          <h2>七层，十个 crate</h2>
+          <h2>七层，九个 crate</h2>
           <p>每一层只承担一种职责，下层永远不需要知道上层存在。</p>
         </div>
         <div class="layer-list">
           <div class="layer-row"><span class="layer-num">层 6</span><span class="layer-crate">druid-console</span><p>axum HTTP 监控页面与 JSON 接口，页头按状态切换小德表情。</p></div>
-          <div class="layer-row"><span class="layer-num">层 5</span><span class="layer-crate">druid-ha<br>druid-proxy</span><p>加权轮询、健康检查、故障切换，以及 Filter 感知的代理包装层。</p></div>
-          <div class="layer-row"><span class="layer-num">层 4</span><span class="layer-crate">druid-pool</span><p>连接池核心：并发控制、自动归还、空闲驱逐、KeepAlive 与 PSCache 容器。</p></div>
+          <div class="layer-row"><span class="layer-num">层 5</span><span class="layer-crate">druid-ha</span><p>加权轮询、健康检查、故障切换与可配置 validation_sql 探测。</p></div>
+          <div class="layer-row"><span class="layer-num">层 4</span><span class="layer-crate">druid-pool</span><p>连接池核心：并发控制、自动归还、空闲驱逐、min_idle 补建、KeepAlive 与借还校验。</p></div>
           <div class="layer-row"><span class="layer-num">层 3</span><span class="layer-crate">druid-wall<br>druid-stat</span><p>AST 级 SQL 防火墙与 SQL 执行统计，通过 Filter 链挂进连接池。</p></div>
           <div class="layer-row"><span class="layer-num">层 2</span><span class="layer-crate">druid-filter</span><p>Filter trait、默认空实现、责任链与管理器，负责生命周期事件分发。</p></div>
           <div class="layer-row"><span class="layer-num">层 1</span><span class="layer-crate">druid-sql</span><p>词法器、递归下降 Parser、AST、格式化与 Schema 提取。</p></div>
-          <div class="layer-row"><span class="layer-num">层 0</span><span class="layer-crate">druid-core<br>druid-util</span><p>错误、配置、30 种方言枚举，以及 SQL 检测、字符串、加密与时间工具。</p></div>
+          <div class="layer-row"><span class="layer-num">层 0</span><span class="layer-crate">druid-core<br>druid-util</span><p>错误、配置、30 种数据库类型标识，以及 SQL 检测、字符串、加密与时间工具。</p></div>
         </div>
       </div>
     </section>

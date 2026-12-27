@@ -48,7 +48,7 @@
       "name": "Druid-Rust",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Linux, macOS, Windows",
-      "softwareVersion": "1.4.0",
+      "softwareVersion": "1.5.0",
       "codeRepository": "https://github.com/erikwang2013/druid-rust",
       "url": "https://package.erik.xyz/druid-rust/en/"
     },
@@ -117,7 +117,7 @@
 
       <article class="docs-body">
         <h2 id="datasource">Create a data source</h2>
-        <p>DruidConfig holds the connection details and pool parameters. Set warm-up, minimum idle and maximum active, then call <code>init()</code> to build the initial connections.</p>
+        <p>DruidConfig holds the connection details and pool parameters. Set warm-up, minimum idle and maximum active, then call <code>init()</code> to build the initial connections; if warm-up fails, <code>init()</code> returns an error and cleans up created connections.</p>
         <div class="code-card">
           <div class="code-head">
             <span class="code-title">Rust</span>
@@ -188,6 +188,9 @@ ds.init().<span class="k">await</span>?;
         <div class="note">
           <strong>Fail-closed:</strong> unparsable or unrecognized statements are rejected by default. If your application uses syntax the parser does not support yet, it will look like valid SQL being rejected. Disable <code>deny_unparsable</code> only after reviewing the risk.
         </div>
+        <div class="note">
+          <strong>With fail-closed off:</strong> when <code>deny_unparsable = false</code>, unparsable SQL is still checked statement by statement from tokens: multi-statement policy, per-statement <code>deny_operations</code> (<code>EXPLAIN [ANALYZE]</code> prefix stripped, <code>WITH</code> classified by its top-level DML), <code>INTO OUTFILE/DUMPFILE</code>, top-level WHERE enforcement for UPDATE/DELETE and <code>deny_schemas</code> (including DML target tables). Parsing runs outside the global lock and does not block other connections.
+        </div>
 
         <h2 id="stat">SQL monitoring</h2>
         <p>Pass an <code>Arc&lt;StatFilter&gt;</code> into the chain and keep the handle for reads. Bind the pool metrics so the console reads authoritative active and idle counts.</p>
@@ -216,7 +219,7 @@ stat.bind_metrics(ds.metrics_arc());
 <span class="k">let</span> ds_stat = stat.get_datasource_stat();  <span class="c">// pool overview</span>
 println!(<span class="s">"executions: {}, slow SQL: {}"</span>, ds_stat.execute_count, slow_sql.len());</code></pre>
         </div>
-        <p>The SQL statistics table holds 1000 entries by default and evicts the coldest by total latency. Use <code>StatFilter::with_max_sql_size(n)</code> for dynamic SQL workloads.</p>
+        <p>The SQL statistics table holds 1000 entries by default and evicts the least recently executed entry (LRU by last execution time). Use <code>StatFilter::with_max_sql_size(n)</code> for dynamic SQL workloads.</p>
 
         <h2 id="console">Web console</h2>
         <p>The console exposes raw SQL, so set a token in production or bind it to loopback only.</p>
@@ -246,6 +249,7 @@ tokio::spawn(<span class="k">async</span> {
 
         <h2 id="ha">High availability</h2>
         <p>Weighted round-robin across data sources. Failover only happens after a failure or success threshold is reached, which avoids flapping.</p>
+        <p>Health checks borrow a node connection and run <code>validation_sql</code> directly (default <code>SELECT 1</code>); a failed or timed-out probe discards that connection and counts as a probe failure.</p>
         <div class="code-card">
           <div class="code-head">
             <span class="code-title">Rust</span>
@@ -306,14 +310,15 @@ ha.mark_up(<span class="s">"master"</span>);    <span class="c">// recover</span
           <table>
             <thead><tr><th>Parameter</th><th>Default</th><th>Description</th></tr></thead>
             <tbody>
-              <tr><td><code>initial_size</code></td><td>0</td><td>Connections created at init</td></tr>
-              <tr><td><code>min_idle</code></td><td>0</td><td>Minimum idle connections</td></tr>
+              <tr><td><code>initial_size</code></td><td>0</td><td>Connections created at init (init returns an error if warm-up fails)</td></tr>
+              <tr><td><code>min_idle</code></td><td>0</td><td>Minimum idle connections (refilled by the eviction loop; requires eviction interval &gt; 0)</td></tr>
               <tr><td><code>max_active</code></td><td>8</td><td>Maximum active connections</td></tr>
               <tr><td><code>max_wait_ms</code></td><td>0</td><td>Borrow timeout, 0 means unlimited</td></tr>
-              <tr><td><code>test_on_borrow</code></td><td>true</td><td>Validate when borrowed</td></tr>
+              <tr><td><code>test_on_borrow</code></td><td>false</td><td>Validate when borrowed (reused idle connections only; new connections are skipped)</td></tr>
               <tr><td><code>keep_alive</code></td><td>false</td><td>Periodic background validation</td></tr>
-              <tr><td><code>max_evictable_idle_time_ms</code></td><td>1800000</td><td>Minimum idle lifetime, 30 minutes</td></tr>
-              <tr><td><code>max_lifetime_ms</code></td><td>0</td><td>Absolute lifetime by creation time</td></tr>
+              <tr><td><code>min_evictable_idle_time_ms</code></td><td>1800000</td><td>Minimum idle lifetime, 30 minutes; applied while idle count is above min_idle</td></tr>
+              <tr><td><code>max_evictable_idle_time_ms</code></td><td>25200000</td><td>Max idle lifetime for connections kept by min_idle, 7 hours</td></tr>
+              <tr><td><code>max_lifetime_ms</code></td><td>0</td><td>Absolute lifetime by creation time, regardless of min_idle</td></tr>
             </tbody>
           </table>
         </div>
@@ -327,24 +332,24 @@ ha.mark_up(<span class="s">"master"</span>);    <span class="c">// recover</span
                 <tbody>
                   <tr><td><code>url</code></td><td>none</td><td>Database connection URL</td></tr>
                   <tr><td><code>username</code> / <code>password</code></td><td>none</td><td>Connection credentials</td></tr>
-                  <tr><td><code>initial_size</code></td><td>0</td><td>Connections created at init</td></tr>
-                  <tr><td><code>min_idle</code></td><td>0</td><td>Minimum idle connections</td></tr>
+                  <tr><td><code>initial_size</code></td><td>0</td><td>Connections created at init (init returns an error and cleans up if warm-up fails)</td></tr>
+                  <tr><td><code>min_idle</code></td><td>0</td><td>Minimum idle connections (refilled by the eviction loop; requires time_between_eviction_runs_ms &gt; 0)</td></tr>
                   <tr><td><code>max_active</code></td><td>8</td><td>Maximum active connections</td></tr>
                   <tr><td><code>max_wait_ms</code></td><td>0</td><td>Borrow timeout, 0 means unlimited</td></tr>
-                  <tr><td><code>time_between_eviction_runs_ms</code></td><td>60000</td><td>Eviction check interval</td></tr>
-                  <tr><td><code>min_evictable_idle_time_ms</code></td><td>1800000</td><td>Minimum idle lifetime</td></tr>
-                  <tr><td><code>max_evictable_idle_time_ms</code></td><td>25200000</td><td>Maximum idle lifetime</td></tr>
-                  <tr><td><code>max_lifetime_ms</code></td><td>0</td><td>Absolute lifetime by creation time</td></tr>
-                  <tr><td><code>test_on_borrow</code></td><td>true</td><td>Validate when borrowed</td></tr>
+                  <tr><td><code>time_between_eviction_runs_ms</code></td><td>60000</td><td>Eviction check interval (0 disables eviction and min_idle refill)</td></tr>
+                  <tr><td><code>min_evictable_idle_time_ms</code></td><td>1800000</td><td>Minimum idle lifetime (30min); applies while idle count is above min_idle</td></tr>
+                  <tr><td><code>max_evictable_idle_time_ms</code></td><td>25200000</td><td>Max idle lifetime for connections kept by min_idle (7h)</td></tr>
+                  <tr><td><code>max_lifetime_ms</code></td><td>0</td><td>Absolute lifetime by creation time, regardless of min_idle</td></tr>
+                  <tr><td><code>test_on_borrow</code></td><td>false</td><td>Validate when borrowed (reused idle connections only; new connections skipped)</td></tr>
                   <tr><td><code>test_on_return</code></td><td>false</td><td>Validate when returned</td></tr>
-                  <tr><td><code>test_while_idle</code></td><td>false</td><td>Validate while idle, not wired</td></tr>
-                  <tr><td><code>validation_query</code></td><td>None</td><td>Validation SQL, not wired</td></tr>
+                  <tr><td><code>test_while_idle</code></td><td>false</td><td>Validate while idle (equivalent to enabling the KeepAlive loop)</td></tr>
+                  <tr><td><code>validation_query</code></td><td>None</td><td>Validation SQL; when set, borrow/return/KeepAlive validation runs Connection::query, otherwise Driver::validate</td></tr>
                   <tr><td><code>validation_query_timeout_secs</code></td><td>0</td><td>Validation timeout, 0 means none</td></tr>
                   <tr><td><code>keep_alive</code></td><td>false</td><td>Enable KeepAlive</td></tr>
                   <tr><td><code>keep_alive_between_time_ms</code></td><td>120000</td><td>KeepAlive interval</td></tr>
                   <tr><td><code>filters</code></td><td>[]</td><td>Not wired; a non-empty value fails init, use with_filters</td></tr>
+                  <tr><td><code>connection_properties</code></td><td>[]</td><td>Connection properties (passed via Driver::connect_with_properties; default forwards to connect)</td></tr>
                   <tr><td><code>connect_timeout_secs</code></td><td>30</td><td>Connect timeout</td></tr>
-                  <tr><td><code>socket_timeout_secs</code></td><td>30</td><td>Socket timeout, not wired</td></tr>
                 </tbody>
               </table>
             </div>
@@ -367,7 +372,7 @@ ha.mark_up(<span class="s">"master"</span>);    <span class="c">// recover</span
                   <tr><td><code>allow_multi_statements</code></td><td>false</td><td>Allow multi-statement SQL</td></tr>
                   <tr><td><code>update_delete_require_where</code></td><td>true</td><td>Require WHERE on UPDATE/DELETE</td></tr>
                   <tr><td><code>select_into_outfile_allow</code></td><td>false</td><td>Allow SELECT INTO OUTFILE</td></tr>
-                  <tr><td><code>deny_unparsable</code></td><td>true</td><td>Reject unparsable or unknown statements</td></tr>
+                  <tr><td><code>deny_unparsable</code></td><td>true</td><td>Reject unparsable or unknown statements; when off, per-statement multi-statement, operation, WHERE, INTO OUTFILE and schema checks still run</td></tr>
                 </tbody>
               </table>
             </div>
@@ -378,7 +383,7 @@ ha.mark_up(<span class="s">"master"</span>);    <span class="c">// recover</span
         <ul>
           <li>Do not expose the console without authentication in production. Raw SQL may contain literals and sensitive values.</li>
           <li>Send application SQL through <code>guard.execute()</code> and <code>guard.query()</code>; otherwise the firewall and statistics are bypassed.</li>
-          <li>The firewall is fail-closed by default. Review the parser gaps before disabling <code>deny_unparsable</code>.</li>
+          <li>The firewall is fail-closed by default. With <code>deny_unparsable = false</code>, per-statement multi-statement, operation, WHERE and schema checks still run, but new syntax support should be reviewed explicitly.</li>
           <li><code>DruidConfig</code> Debug output redacts credentials segment by segment, but do not print whole config objects to production logs.</li>
           <li>The crypto helpers do not implement a KDF. Do not use a password directly as a key.</li>
         </ul>

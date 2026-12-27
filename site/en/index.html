@@ -51,7 +51,7 @@
         "name": "Druid-Rust",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Linux, macOS, Windows",
-        "softwareVersion": "1.4.0",
+        "softwareVersion": "1.5.0",
         "programmingLanguage": "Rust",
         "license": "https://www.apache.org/licenses/LICENSE-2.0",
         "codeRepository": "https://github.com/erikwang2013/druid-rust",
@@ -122,9 +122,9 @@
 
     <section class="stats-band" aria-label="Project facts">
       <div class="container stats-grid">
-        <div><strong>10</strong><span>crates</span></div>
-        <div><strong>431</strong><span>tests passing</span></div>
-        <div><strong>30</strong><span>SQL dialects</span></div>
+        <div><strong>9</strong><span>crates</span></div>
+        <div><strong>442</strong><span>tests passing</span></div>
+        <div><strong>30</strong><span>database types</span></div>
         <div><strong>12</strong><span>pet expressions</span></div>
       </div>
     </section>
@@ -133,21 +133,21 @@
       <div class="container">
         <div class="section-head">
           <h2>The pool is the core. Everything else grows around it.</h2>
-          <p>Ten crates across seven layers. Dependencies point one way: upper layers may use lower layers, never the reverse.</p>
+          <p>Nine crates across seven layers. Dependencies point one way: upper layers may use lower layers, never the reverse.</p>
         </div>
         <div class="bento">
           <figure class="bento-media">
-            <img src="/druid-rust/assets/en/architecture.svg" width="1000" height="620" alt="Druid-Rust seven-layer architecture diagram with ten crates" loading="lazy" decoding="async">
-            <figcaption>Seven layers · 10 crates · one-way dependencies</figcaption>
+            <img src="/druid-rust/assets/en/architecture.svg" width="1000" height="620" alt="Druid-Rust seven-layer architecture diagram with nine crates" loading="lazy" decoding="async">
+            <figcaption>Seven layers · 9 crates · one-way dependencies</figcaption>
           </figure>
           <div class="bento-stack">
             <article class="bento-tile">
               <h3>druid-pool</h3>
-              <p>Semaphore-based concurrency control, PoolGuard RAII return, idle eviction and KeepAlive.</p>
+              <p>Semaphore-based concurrency control, PoolGuard RAII return, idle eviction, min_idle refill and KeepAlive.</p>
             </article>
             <article class="bento-tile">
               <h3>druid-wall</h3>
-              <p>AST-level SQL firewall. Unparsable or unrecognized statements are rejected by default.</p>
+              <p>AST-level SQL firewall. Unparsable statements are rejected by default; with fail-closed off, per-statement checks still apply.</p>
             </article>
             <article class="bento-tile">
               <h3>druid-stat</h3>
@@ -168,19 +168,19 @@
           <article class="feature-row">
             <span class="feature-index">01</span>
             <h3>Async connection pool</h3>
-            <p>Tokio-based async I/O with warm-up, borrow timeouts, validation, idle eviction and KeepAlive.</p>
+            <p>Tokio-based async I/O with warm-up, borrow timeouts, validation, min_idle refill, idle eviction and KeepAlive.</p>
             <span class="crate-tag">druid-pool</span>
           </article>
           <article class="feature-row">
             <span class="feature-index">02</span>
             <h3>SQL parser</h3>
-            <p>80+ token lexer, recursive-descent parser, 22 expression types and 30 database dialects.</p>
+            <p>80+ token lexer, recursive-descent parser, CAST, window functions, FOR UPDATE and 30 database type identifiers.</p>
             <span class="crate-tag">druid-sql</span>
           </article>
           <article class="feature-row">
             <span class="feature-index">03</span>
             <h3>SQL firewall</h3>
-            <p>Operation denylist, dangerous functions, required WHERE, file writes and multi-statement checks. Fail-closed by default.</p>
+            <p>Operation denylist, dangerous functions, required WHERE, file writes and multi-statement checks. Fail-closed by default; parsing runs outside the global lock.</p>
             <span class="crate-tag">druid-wall</span>
           </article>
           <article class="feature-row">
@@ -191,8 +191,8 @@
           </article>
           <article class="feature-row">
             <span class="feature-index">05</span>
-            <h3>HA and proxy</h3>
-            <p>Weighted round-robin sources, async health checks, automatic failover and statement interception.</p>
+            <h3>High availability</h3>
+            <p>Weighted round-robin sources, async health checks, configurable validation SQL and automatic failover.</p>
             <span class="crate-tag">druid-ha</span>
           </article>
           <article class="feature-row">
@@ -220,12 +220,12 @@
             <span class="code-title">Cargo.toml</span>
             <button class="copy-btn" type="button">Copy</button>
           </div>
-          <pre><code><span class="c"># Pick what you need, version 1.4</span>
+          <pre><code><span class="c"># Pick what you need, version 1.5</span>
 [dependencies]
-druid-core = "1.4"
-druid-pool = "1.4"
-druid-wall = "1.4"
-druid-stat = "1.4"
+druid-core = "1.5"
+druid-pool = "1.5"
+druid-wall = "1.5"
+druid-stat = "1.5"
 tokio = { version = "1", features = ["full"] }</code></pre>
         </div>
       </div>
@@ -256,7 +256,7 @@ tokio = { version = "1", features = ["full"] }</code></pre>
       <div class="container cta-inner">
         <div>
           <h2>Leave the pool to Xiao De</h2>
-          <p>Apache-2.0 licensed. Ten crates, usable independently.</p>
+          <p>Apache-2.0 licensed. Nine crates, usable independently.</p>
         </div>
         <div class="cta-actions">
           <a class="btn btn-primary" href="https://github.com/erikwang2013/druid-rust" target="_blank" rel="noopener">View source on GitHub</a>

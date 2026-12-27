@@ -50,7 +50,7 @@
     "name": "Druid-Rust",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS, Windows",
-    "softwareVersion": "1.4.0",
+    "softwareVersion": "1.5.0",
     "programmingLanguage": "Rust",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
     "codeRepository": "https://github.com/erikwang2013/druid-rust",
@@ -136,7 +136,7 @@
 
       <article class="docs-body">
         <h2 id="datasource">创建数据源</h2>
-        <p>DruidConfig 保存连接信息与池参数。设置预热、最小空闲与最大活跃数后，调用 <code>init()</code> 建立初始连接。</p>
+        <p>DruidConfig 保存连接信息与池参数。设置预热、最小空闲与最大活跃数后，调用 <code>init()</code> 建立初始连接；预热建连失败时 <code>init()</code> 返回错误并清理已建连接。</p>
         <div class="code-card">
           <div class="code-head">
             <span class="code-title">Rust</span>
@@ -207,6 +207,9 @@ ds.init().<span class="k">await</span>?;
         <div class="note">
           <strong>fail-closed：</strong>解析失败或语句类型无法识别时默认拒绝。若业务用到解析器尚未支持的语法，会表现为合法 SQL 被拒。确认风险后再关闭 <code>deny_unparsable</code>。
         </div>
+        <div class="note">
+          <strong>关闭 fail-closed 后：</strong>设置 <code>deny_unparsable = false</code> 时，解析失败的 SQL 仍按 token 逐条检查：多语句策略、按语句归类的 <code>deny_operations</code>（<code>EXPLAIN [ANALYZE]</code> 前缀剥离、<code>WITH</code> 按顶层 DML 归类）、<code>INTO OUTFILE/DUMPFILE</code>、UPDATE/DELETE 顶层 WHERE 强制与 <code>deny_schemas</code>（含 DML 目标表）。解析在全局锁外执行，不阻塞其它连接。
+        </div>
 
         <h2 id="stat">SQL 监控</h2>
         <p>把 <code>Arc&lt;StatFilter&gt;</code> 传进 Filter 链，同时保留句柄供链外读取。绑定池内权威指标后，控制台的 active/idle 直接读池计数。</p>
@@ -235,7 +238,7 @@ stat.bind_metrics(ds.metrics_arc());
 <span class="k">let</span> ds_stat = stat.get_datasource_stat();  <span class="c">// 连接池概览</span>
 println!(<span class="s">"执行次数: {}, 慢SQL: {}"</span>, ds_stat.execute_count, slow_sql.len());</code></pre>
         </div>
-        <p>SQL 统计表默认上限 1000 条，按总耗时淘汰最冷条目。动态 SQL 较多时可用 <code>StatFilter::with_max_sql_size(n)</code> 调整。</p>
+        <p>SQL 统计表默认上限 1000 条，按最后执行时间 LRU 淘汰最久未执行的条目。动态 SQL 较多时可用 <code>StatFilter::with_max_sql_size(n)</code> 调整。</p>
 
         <h2 id="console">Web 控制台</h2>
         <p>控制台会暴露 SQL 原文，生产环境必须设置 token，或者只绑定回环地址。</p>
@@ -265,6 +268,7 @@ tokio::spawn(<span class="k">async</span> {
 
         <h2 id="ha">高可用</h2>
         <p>加权轮询多个数据源，健康检查连续失败或成功达到阈值才切换，避免抖动。</p>
+        <p>健康检查会借用节点连接直接执行 <code>validation_sql</code>（默认 <code>SELECT 1</code>）；查询失败或超时会丢弃该连接并计为探测失败。</p>
         <div class="code-card">
           <div class="code-head">
             <span class="code-title">Rust</span>
@@ -325,14 +329,15 @@ ha.mark_up(<span class="s">"master"</span>);    <span class="c">// 恢复</span>
           <table>
             <thead><tr><th>参数</th><th>默认值</th><th>说明</th></tr></thead>
             <tbody>
-              <tr><td><code>initial_size</code></td><td>0</td><td>初始化连接数</td></tr>
-              <tr><td><code>min_idle</code></td><td>0</td><td>最小空闲连接数</td></tr>
+              <tr><td><code>initial_size</code></td><td>0</td><td>初始化连接数（预热失败时 init 返回错误）</td></tr>
+              <tr><td><code>min_idle</code></td><td>0</td><td>最小空闲连接数（驱逐循环按需补建，需驱逐间隔 &gt; 0）</td></tr>
               <tr><td><code>max_active</code></td><td>8</td><td>最大活跃连接数</td></tr>
               <tr><td><code>max_wait_ms</code></td><td>0</td><td>获取连接最大等待，0 表示无限</td></tr>
-              <tr><td><code>test_on_borrow</code></td><td>true</td><td>借出时验证连接</td></tr>
+              <tr><td><code>test_on_borrow</code></td><td>false</td><td>借出时验证（仅校验复用的空闲连接；新连接跳过）</td></tr>
               <tr><td><code>keep_alive</code></td><td>false</td><td>后台定时保活</td></tr>
-              <tr><td><code>max_evictable_idle_time_ms</code></td><td>1800000</td><td>连接最小空闲存活时间，30 分钟</td></tr>
-              <tr><td><code>max_lifetime_ms</code></td><td>0</td><td>连接绝对最大生命周期，按创建时刻判定</td></tr>
+              <tr><td><code>min_evictable_idle_time_ms</code></td><td>1800000</td><td>连接最小空闲存活时间，30 分钟；空闲数高于 min_idle 时按此阈值驱逐</td></tr>
+              <tr><td><code>max_evictable_idle_time_ms</code></td><td>25200000</td><td>min_idle 以内连接的最大空闲存活时间，7 小时</td></tr>
+              <tr><td><code>max_lifetime_ms</code></td><td>0</td><td>连接绝对最大生命周期，按创建时刻判定，不受 min_idle 豁免</td></tr>
             </tbody>
           </table>
         </div>
@@ -346,24 +351,24 @@ ha.mark_up(<span class="s">"master"</span>);    <span class="c">// 恢复</span>
                 <tbody>
                   <tr><td><code>url</code></td><td>无</td><td>数据库连接 URL</td></tr>
                   <tr><td><code>username</code> / <code>password</code></td><td>无</td><td>连接凭据</td></tr>
-                  <tr><td><code>initial_size</code></td><td>0</td><td>初始化连接数</td></tr>
-                  <tr><td><code>min_idle</code></td><td>0</td><td>最小空闲连接数</td></tr>
+                  <tr><td><code>initial_size</code></td><td>0</td><td>初始化连接数（预热失败时 init 返回错误并清理已建连接）</td></tr>
+                  <tr><td><code>min_idle</code></td><td>0</td><td>最小空闲连接数（驱逐循环按需补建；需 time_between_eviction_runs_ms &gt; 0）</td></tr>
                   <tr><td><code>max_active</code></td><td>8</td><td>最大活跃连接数</td></tr>
                   <tr><td><code>max_wait_ms</code></td><td>0</td><td>获取连接最大等待，0 表示无限</td></tr>
-                  <tr><td><code>time_between_eviction_runs_ms</code></td><td>60000</td><td>驱逐检查间隔</td></tr>
-                  <tr><td><code>min_evictable_idle_time_ms</code></td><td>1800000</td><td>连接最小空闲存活时间</td></tr>
-                  <tr><td><code>max_evictable_idle_time_ms</code></td><td>25200000</td><td>连接最大空闲存活时间</td></tr>
-                  <tr><td><code>max_lifetime_ms</code></td><td>0</td><td>绝对最大生命周期，按创建时刻判定</td></tr>
-                  <tr><td><code>test_on_borrow</code></td><td>true</td><td>借出时验证</td></tr>
+                  <tr><td><code>time_between_eviction_runs_ms</code></td><td>60000</td><td>驱逐检查间隔（0 = 禁用驱逐与 min_idle 补建）</td></tr>
+                  <tr><td><code>min_evictable_idle_time_ms</code></td><td>1800000</td><td>连接最小空闲存活时间（30 分钟）；空闲数高于 min_idle 时按此阈值驱逐</td></tr>
+                  <tr><td><code>max_evictable_idle_time_ms</code></td><td>25200000</td><td>min_idle 以内连接的最大空闲存活时间（7 小时）</td></tr>
+                  <tr><td><code>max_lifetime_ms</code></td><td>0</td><td>绝对最大生命周期，按创建时刻判定，不受 min_idle 豁免</td></tr>
+                  <tr><td><code>test_on_borrow</code></td><td>false</td><td>借出时验证（仅校验复用的空闲连接；新建连接跳过）</td></tr>
                   <tr><td><code>test_on_return</code></td><td>false</td><td>归还时验证</td></tr>
-                  <tr><td><code>test_while_idle</code></td><td>false</td><td>空闲时验证，当前未接线</td></tr>
-                  <tr><td><code>validation_query</code></td><td>None</td><td>验证 SQL，当前未接线</td></tr>
+                  <tr><td><code>test_while_idle</code></td><td>false</td><td>空闲时验证（等效启用 KeepAlive 循环）</td></tr>
+                  <tr><td><code>validation_query</code></td><td>None</td><td>验证 SQL；设置后借用/归还/KeepAlive 校验走 Connection::query，未设置走 Driver::validate</td></tr>
                   <tr><td><code>validation_query_timeout_secs</code></td><td>0</td><td>验证查询超时，0 表示不超时</td></tr>
                   <tr><td><code>keep_alive</code></td><td>false</td><td>启用 KeepAlive</td></tr>
                   <tr><td><code>keep_alive_between_time_ms</code></td><td>120000</td><td>KeepAlive 间隔</td></tr>
                   <tr><td><code>filters</code></td><td>[]</td><td>未接线，非空时 init 报错，请用 with_filters</td></tr>
+                  <tr><td><code>connection_properties</code></td><td>[]</td><td>连接属性（经 Driver::connect_with_properties 传给驱动；默认实现转发 connect）</td></tr>
                   <tr><td><code>connect_timeout_secs</code></td><td>30</td><td>连接超时</td></tr>
-                  <tr><td><code>socket_timeout_secs</code></td><td>30</td><td>Socket 超时，当前未接线</td></tr>
                 </tbody>
               </table>
             </div>
@@ -386,7 +391,7 @@ ha.mark_up(<span class="s">"master"</span>);    <span class="c">// 恢复</span>
                   <tr><td><code>allow_multi_statements</code></td><td>false</td><td>允许多语句</td></tr>
                   <tr><td><code>update_delete_require_where</code></td><td>true</td><td>UPDATE/DELETE 强制 WHERE</td></tr>
                   <tr><td><code>select_into_outfile_allow</code></td><td>false</td><td>允许 SELECT INTO OUTFILE</td></tr>
-                  <tr><td><code>deny_unparsable</code></td><td>true</td><td>解析失败或类型无法识别时拒绝</td></tr>
+                  <tr><td><code>deny_unparsable</code></td><td>true</td><td>解析失败或类型无法识别时拒绝；关闭后仍逐条检查多语句、操作、WHERE、INTO OUTFILE 与 schema</td></tr>
                 </tbody>
               </table>
             </div>
@@ -397,7 +402,7 @@ ha.mark_up(<span class="s">"master"</span>);    <span class="c">// 恢复</span>
         <ul>
           <li>生产环境不要无鉴权暴露控制台，SQL 原文可能包含字面量与敏感值。</li>
           <li>业务 SQL 统一走 <code>guard.execute()</code> 与 <code>guard.query()</code>，否则防火墙与统计都会被绕过。</li>
-          <li>防火墙默认 fail-closed。关闭 <code>deny_unparsable</code> 前，先确认解析器缺口带来的风险。</li>
+          <li>防火墙默认 fail-closed。设置 <code>deny_unparsable = false</code> 后仍逐条检查多语句、操作黑名单、WHERE 与 schema 规则，但新语法支持仍需显式评估。</li>
           <li><code>DruidConfig</code> 的 Debug 输出做了逐段口令脱敏，但仍不建议把配置对象整体打印到生产日志。</li>
           <li>密码工具模块尚未实现 KDF，口令不能直接当作密钥使用。</li>
         </ul>

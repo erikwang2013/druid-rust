@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>About · Druid-Rust</title>
-  <meta name="description" content="Druid-Rust is a Rust port of Alibaba Druid: ten crates, seven layers, async pooling, SQL parsing, an AST firewall and monitoring.">
+  <meta name="description" content="Druid-Rust is a Rust port of Alibaba Druid: nine crates, seven layers, async pooling, SQL parsing, an AST firewall and monitoring.">
   <meta name="theme-color" content="#071420">
   <meta property="og:title" content="About · Druid-Rust">
   <meta property="og:description" content="Bringing Druid's capabilities into async Rust.">
@@ -38,7 +38,7 @@
     "@context": "https://schema.org",
     "@type": "AboutPage",
     "name": "About · Druid-Rust",
-    "description": "Druid-Rust is a Rust port of Alibaba Druid: ten crates, seven layers, async pooling, SQL parsing, an AST firewall and monitoring.",
+    "description": "Druid-Rust is a Rust port of Alibaba Druid: nine crates, seven layers, async pooling, SQL parsing, an AST firewall and monitoring.",
     "inLanguage": "en",
     "author": { "@type": "Person", "name": "Erik", "url": "https://erik.xyz" },
     "about": {
@@ -46,7 +46,7 @@
       "name": "Druid-Rust",
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Linux, macOS, Windows",
-      "softwareVersion": "1.4.0",
+      "softwareVersion": "1.5.0",
       "programmingLanguage": "Rust",
       "license": "https://www.apache.org/licenses/LICENSE-2.0",
       "codeRepository": "https://github.com/erikwang2013/druid-rust",
@@ -107,7 +107,7 @@
           <h2>What it is</h2>
         </div>
         <p class="lead" style="margin-bottom: 16px;">Druid-Rust rewrites the connection pooling, SQL parsing, firewall and monitoring ideas proven in the Java ecosystem as a set of Rust crates. No JVM, no DI container and no ORM wrapper: connections, SQL and metrics are exposed through explicit structs and traits.</p>
-        <p class="lead" style="margin-bottom: 16px;">The project is split into ten crates. Use <code>druid-pool</code> on its own for pooling, or put <code>druid-wall</code> and <code>druid-stat</code> into the Filter chain for security and observability.</p>
+        <p class="lead" style="margin-bottom: 16px;">The project is split into nine crates. Use <code>druid-pool</code> on its own for pooling, or put <code>druid-wall</code> and <code>druid-stat</code> into the Filter chain for security and observability.</p>
         <p class="lead" style="margin-bottom: 32px;">Code is Apache-2.0. The mascot and visual assets are copyright the author and require a commercial license for commercial use.</p>
         <figure class="figure">
           <img src="/druid-rust/assets/en/social-preview.png" width="1280" height="640" alt="Druid-Rust project banner with Xiao De standing on a connection pool" loading="lazy" decoding="async">
@@ -133,7 +133,7 @@
           </article>
           <article class="principle">
             <h3>Type safety</h3>
-            <p>The DbType enum covers 30 database dialects, while SQL statements and expressions are algebraic data types.</p>
+            <p>The DbType enum covers 30 database type identifiers (the parser implements MySQL semantics), while SQL statements and expressions are algebraic data types.</p>
           </article>
           <article class="principle">
             <h3>Zero-cost abstraction</h3>
@@ -151,7 +151,7 @@
         </div>
         <figure class="figure">
           <img src="/druid-rust/assets/en/architecture.svg" width="1000" height="620" alt="Druid-Rust seven-layer architecture diagram" loading="lazy" decoding="async">
-          <figcaption>Seven layers: ten crates, one-way dependencies</figcaption>
+          <figcaption>Seven layers: nine crates, one-way dependencies</figcaption>
         </figure>
         <figure class="figure">
           <img src="/druid-rust/assets/en/lifecycle.svg" width="1000" height="540" alt="Druid-Rust connection lifecycle diagram: create, idle, active, validate and destroy" loading="lazy" decoding="async">
@@ -163,17 +163,17 @@
     <section class="section reveal">
       <div class="container">
         <div class="section-head">
-          <h2>Seven layers, ten crates</h2>
+          <h2>Seven layers, nine crates</h2>
           <p>Each layer has one job. Lower layers never need to know that upper layers exist.</p>
         </div>
         <div class="layer-list">
           <div class="layer-row"><span class="layer-num">Layer 6</span><span class="layer-crate">druid-console</span><p>axum HTTP dashboard and JSON endpoints, with Xiao De changing expression by pool status.</p></div>
-          <div class="layer-row"><span class="layer-num">Layer 5</span><span class="layer-crate">druid-ha<br>druid-proxy</span><p>Weighted round-robin, health checks, failover and Filter-aware proxy wrappers.</p></div>
-          <div class="layer-row"><span class="layer-num">Layer 4</span><span class="layer-crate">druid-pool</span><p>Pool core: concurrency control, automatic return, idle eviction, KeepAlive and PSCache containers.</p></div>
+          <div class="layer-row"><span class="layer-num">Layer 5</span><span class="layer-crate">druid-ha</span><p>Weighted round-robin, health checks, failover and configurable validation SQL probes.</p></div>
+          <div class="layer-row"><span class="layer-num">Layer 4</span><span class="layer-crate">druid-pool</span><p>Pool core: concurrency control, automatic return, idle eviction, min_idle refill, KeepAlive and validation.</p></div>
           <div class="layer-row"><span class="layer-num">Layer 3</span><span class="layer-crate">druid-wall<br>druid-stat</span><p>AST-level SQL firewall and SQL execution statistics, attached through the Filter chain.</p></div>
           <div class="layer-row"><span class="layer-num">Layer 2</span><span class="layer-crate">druid-filter</span><p>Filter trait, no-op adapter, responsibility chain and manager for lifecycle events.</p></div>
           <div class="layer-row"><span class="layer-num">Layer 1</span><span class="layer-crate">druid-sql</span><p>Lexer, recursive-descent parser, AST, formatter and schema visitor.</p></div>
-          <div class="layer-row"><span class="layer-num">Layer 0</span><span class="layer-crate">druid-core<br>druid-util</span><p>Errors, configuration and the 30-dialect enum, plus SQL detection, strings, crypto and time helpers.</p></div>
+          <div class="layer-row"><span class="layer-num">Layer 0</span><span class="layer-crate">druid-core<br>druid-util</span><p>Errors, configuration and 30 database type identifiers, plus SQL detection, strings, crypto and time helpers.</p></div>
         </div>
       </div>
     </section>

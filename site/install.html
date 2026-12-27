@@ -50,7 +50,7 @@
     "name": "Druid-Rust",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS, Windows",
-    "softwareVersion": "1.4.0",
+    "softwareVersion": "1.5.0",
     "programmingLanguage": "Rust",
     "license": "https://www.apache.org/licenses/LICENSE-2.0",
     "codeRepository": "https://github.com/erikwang2013/druid-rust",
@@ -134,7 +134,7 @@
 
       <article class="docs-body">
         <div class="note tip">
-          <strong>当前版本：</strong>1.4.0 · 431 项测试通过 · Apache-2.0。以下依赖版本统一使用 1.4。
+          <strong>当前版本：</strong>1.5.0 · 442 项测试通过 · Apache-2.0。以下依赖版本统一使用 1.5。
         </div>
 
         <h2 id="requirements">环境要求</h2>
@@ -152,12 +152,12 @@
             <span class="code-title">Cargo.toml</span>
             <button class="copy-btn" type="button">复制</button>
           </div>
-          <pre><code><span class="c"># 版本统一为 1.4</span>
+          <pre><code><span class="c"># 版本统一为 1.5</span>
 [dependencies]
-druid-core = "1.4"
-druid-pool = "1.4"
-druid-wall = "1.4"
-druid-stat = "1.4"
+druid-core = "1.5"
+druid-pool = "1.5"
+druid-wall = "1.5"
+druid-stat = "1.5"
 tokio = { version = "1", features = ["full"] }</code></pre>
         </div>
         <p>也可以直接用 cargo add：</p>
@@ -232,13 +232,13 @@ cargo run --example basic</code></pre>
           <pre><code>cargo check
 cargo tree -p druid-pool</code></pre>
         </div>
-        <p>运行测试时，完整 workspace 应显示 431 项通过。测试分布可在 README 的「开发与测试」章节查看。</p>
+        <p>运行测试时，完整 workspace 应显示 442 项通过。测试分布可在 README 的「开发与测试」章节查看。</p>
 
         <h2 id="faq">常见问题</h2>
         <h3>配置了 filters 字段，为什么 init 报错？</h3>
         <p><code>DruidConfig::filters</code> 从未接线。请改用 <code>DruidDataSource::with_filters(driver, config, filters)</code>，在构造期注入 Filter 链。</p>
         <h3>合法 SQL 被防火墙拒绝？</h3>
-        <p>防火墙默认 fail-closed，解析器尚未支持的语法会被拒绝，例如 UNION、SHOW、USE、SET、EXPLAIN FORMAT=TREE。确认风险后再显式设置 <code>deny_unparsable = false</code>。</p>
+        <p>防火墙默认 fail-closed。解析器已支持 CAST、窗口函数与 FOR UPDATE，但 UNION、SHOW、USE、SET、ON DUPLICATE KEY 与 EXPLAIN FORMAT=TREE 仍不支持。确认风险后再设置 <code>deny_unparsable = false</code>；关闭后仍会逐条检查多语句、操作黑名单、WHERE 与 schema 规则。</p>
         <h3>控制台请求返回 401？</h3>
         <p>使用 <code>start_server_with_token()</code> 后，数据与页面端点需要 <code>Authorization: Bearer &lt;token&gt;</code>。静态宠物资源仍然公开，便于浏览器加载 favicon。</p>
         <h3>能直接使用 sqlx 或 tokio-postgres 吗？</h3>
