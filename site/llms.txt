@@ -1,0 +1,27 @@
+# Druid-Rust
+
+> Druid-Rust 是 Alibaba Druid 的 Rust 移植版，提供异步连接池、SQL 解析、AST 防火墙、监控统计与高可用。
+> Druid-Rust is a Rust port of Alibaba Druid with an async connection pool, SQL parser, AST firewall, monitoring and high availability.
+
+- URL: https://package.erik.xyz/druid-rust/
+- Languages: zh-CN, en
+- Author: erik (https://erik.xyz)
+- Sitemap: https://package.erik.xyz/druid-rust/sitemap.xml
+
+## 中文页面
+
+- [Druid-Rust · 为 Rust 而生的异步数据库连接池](https://package.erik.xyz/druid-rust/): Druid-Rust 是 Alibaba Druid 的 Rust 移植版，提供异步连接池、SQL 解析、AST 防火墙、监控统计与高可用。
+- [项目介绍 · Druid-Rust](https://package.erik.xyz/druid-rust/about.html): Druid-Rust 是 Alibaba Druid 的 Rust 移植版：9 个 crate、7 层架构、异步连接池、SQL 解析、AST 防火墙与监控。
+- [版本日志 · Druid-Rust](https://package.erik.xyz/druid-rust/changelog.html): Druid-Rust 版本日志：从 1.1.0 到 1.5.0 的功能、修复与安全变更。
+- [功能迭代 · Druid-Rust](https://package.erik.xyz/druid-rust/features.html): Druid-Rust 六大功能域与版本演进：连接池、SQL 解析、防火墙、监控、高可用与控制台。
+- [安装文档 · Druid-Rust](https://package.erik.xyz/druid-rust/install.html): Druid-Rust 安装文档：环境要求、Cargo 依赖、最小示例、源码构建与常见问题。
+- [使用说明 · Druid-Rust](https://package.erik.xyz/druid-rust/usage.html): Druid-Rust 使用说明：创建数据源、执行 SQL、防火墙、监控、控制台、高可用与自定义 Filter。
+
+## English pages
+
+- [Druid-Rust · Async database connection pool for Rust](https://package.erik.xyz/druid-rust/en/): Druid-Rust is a Rust port of Alibaba Druid with an async connection pool, SQL parser, AST firewall, monitoring and high availability.
+- [About · Druid-Rust](https://package.erik.xyz/druid-rust/en/about.html): Druid-Rust is a Rust port of Alibaba Druid: nine crates, seven layers, async pooling, SQL parsing, an AST firewall and monitoring.
+- [Changelog · Druid-Rust](https://package.erik.xyz/druid-rust/en/changelog.html): Druid-Rust changelog: features, fixes and security changes from 1.1.0 through 1.5.0.
+- [Feature Evolution · Druid-Rust](https://package.erik.xyz/druid-rust/en/features.html): Druid-Rust capabilities and version evolution: pooling, SQL parsing, firewall, monitoring, high availability and console.
+- [Install · Druid-Rust](https://package.erik.xyz/druid-rust/en/install.html): Install Druid-Rust: requirements, Cargo dependencies, a minimal example, building from source and troubleshooting.
+- [Usage · Druid-Rust](https://package.erik.xyz/druid-rust/en/usage.html): Druid-Rust usage: create a data source, run SQL, attach the firewall, monitor, open the console, configure HA and write custom filters.
